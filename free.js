@@ -23,6 +23,8 @@ async function get(url, who) {
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // One at a time, with a pause after each
 const queue = pause => { let last = Promise.resolve(); return job => { const mine = last.then(job); last = mine.catch(() => {}).then(() => wait(pause)); return mine; }; };
+// OSRM plans at 80% of the speed limit, too slow for highways: Colorado Springs to Omaha came out at 10 h 22 min, Google says 8 h 39 min.
+const PACE = 0.85;
 const routes = queue(1100), nominatim = queue(1100);
 
 let photonDown = 0; // after a failure, go straight to the backup for 5 minutes
@@ -60,7 +62,7 @@ export function route(stops) {
   const go = () => get(`https://routing.openstreetmap.de/routed-car/route/v1/driving/${stops.map(p => p.lng + ',' + p.lat).join(';')}?overview=simplified&geometries=polyline&steps=true`, 'route');
   return routes(go).then(j => {
     const r = j.code === 'Ok' && j.routes?.[0]; if (!r) return null;
-    return { dist: r.distance, dur: r.duration, poly: r.geometry, steps: r.legs.flatMap(l => l.steps || []).map(s => ({ dist: s.distance, dur: s.duration })) };
+    return { dist: r.distance, dur: r.duration * PACE, poly: r.geometry, steps: r.legs.flatMap(l => l.steps || []).map(s => ({ dist: s.distance, dur: s.duration * PACE })) };
   });
 }
 
@@ -78,7 +80,7 @@ export async function draw(el, lines, pins, stillWanted) {
   const box = new G.LngLatBounds(), xy = p => [p.lng, p.lat];
   lines.forEach(l => l.path.forEach(p => box.extend(xy(p))));
   let map;
-  try { map = new G.Map({ container: host, style: 'https://tiles.openfreemap.org/styles/' + (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'liberty'), bounds: box, fitBoundsOptions: { padding: 40 }, cooperativeGestures: true, dragRotate: false, pitchWithRotate: false,
+  try { map = new G.Map({ container: host, style: 'https://tiles.openfreemap.org/styles/' + (matchMedia('(prefers-color-scheme:dark)').matches ? 'fiord' : 'liberty'), bounds: box, fitBoundsOptions: { padding: 40 }, cooperativeGestures: true, dragRotate: false, pitchWithRotate: false,
     attributionControl: { compact: true, customAttribution: '<a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener">Routes: OSRM, FOSSGIS</a>' } }); }
   catch { throw new Error('This browser cannot draw the map.'); }
   map.touchZoomRotate.disableRotation();
