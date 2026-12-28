@@ -241,7 +241,7 @@ function showTrip(t) {
   $('#again').onclick = () => refresh(t, true);
   $('#share').onclick = async () => {
     const url = location.origin + location.pathname + '#share-' + L.shareCode(t);
-    if (navigator.share) try { return await navigator.share({ title: t.name + ' on WeatherAlong', url }); } catch (e) { if (e.name === 'AbortError') return; }
+    if (navigator.share) try { return await navigator.share({ url }); } catch (e) { if (e.name === 'AbortError') return; }
     try { await navigator.clipboard.writeText(url); toast('Link copied. Paste it in a message to a friend.'); } catch { toast(url); }
   };
   $('#wid').onclick = async () => {
@@ -337,9 +337,9 @@ async function drawGoogle(el, lines, pins, wanted) {
 // A link from a friend: save the trip and show it. If a different version is already here, ask.
 function receive(code) {
   const t = L.readShare(code), go = id => location.replace('#trip-' + id);
-  if (!t) { toast('That link does not hold a trip. Ask your friend to send it again.'); return location.replace('#trips'); }
+  if (!t) { toast('This link was cut off on its way to you, so the trip is missing. Ask your friend to send it another way, such as email.'); return location.replace('#trips'); }
   const mine = trips.find(x => x.id === t.id);
-  if (mine && L.shareCode(mine) === code) return go(t.id);
+  if (mine && L.shareCode(mine) === L.shareCode(t)) return go(t.id);
   if (!mine) { trips.push(t); if (save()) toast('Saved to your trips.'); return go(t.id); }
   view.innerHTML = `<h1>${esc(t.name)}</h1><p>You already have this trip, and the link has different places or times.</p><div class="row"><button id="take" class="main">Update my trip</button><a class="btn" href="#trip-${esc(t.id)}">Keep mine</a></div>`;
   $('#take').onclick = () => { trips = trips.map(x => x === mine ? t : x); if (save()) go(t.id); };
@@ -347,7 +347,7 @@ function receive(code) {
 // The Home Screen app cannot be opened by a link, so a link can be pasted in
 function showOpen() {
   view.innerHTML = `<form class="trip"><h1>Open a shared link</h1><label for="link">Paste the link your friend sent</label><input id="link" required autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url"><div class="row"><button class="main">Save trip</button><a class="btn" href="#trips">Cancel</a></div></form>`;
-  $('form').onsubmit = e => { e.preventDefault(); receive($('#link').value.match(/#share-([\w-]+)/)?.[1] || ''); };
+  $('form').onsubmit = e => { e.preventDefault(); receive($('#link').value.replace(/\s+/g, '').match(/#share-([\w-]+)/)?.[1] || ''); };
 }
 
 const MAX_VIAS = 5;
@@ -435,7 +435,7 @@ function show() {
   const h = location.hash.slice(1), find = p => h.startsWith(p) && trips.find(t => t.id === h.slice(p.length));
   let t;
   if (h === 'settings') showSettings();
-  else if (h.startsWith('share-')) receive(h.slice(6));
+  else if (h.startsWith('share')) receive(h.slice(6));
   else if (h === 'open') showOpen();
   else if (h === 'new') showEditor();
   else if (t = find('edit-')) showEditor(t);

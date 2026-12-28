@@ -170,21 +170,36 @@ export function widgetCode(legs) { // legs: [{unix, pts}], in order. The first 5
 }
 
 // SHARE LINK. Only the plan goes in: names, places, times. It sits after the # of the link, which browsers do not send to any server.
-// [version, id, name, [[from, to, depart, stops, [via...]], ...]], each place as [text] or [text, lat, lng] or [text, Google place id]
-const placeOut = (text, id, pos) => pos ? [text, pos.lat, pos.lng] : id ? [text, id] : [text];
+// Kept short, as some messaging apps cut long links: no Google place ids, and a drive that starts where the last one ended leaves its start out.
+// "2", then base64 of lines (id, name, then for each drive: minutes from 2026 and stops in base 36, from, to, vias, split by tabs), then a check.
+const EPOCH26 = Date.UTC(2026, 0, 1), clean = (x, n = 200) => typeof x === 'string' ? x.replace(/[\x00-\x1f]+/g, ' ').trim().slice(0, n) : '';
+const checkOf = s => { const n = [...s].reduce((a, c) => (a * 67 + ABC.indexOf(c) + 1) % 3719, 7); return ABC[Math.floor(n / 61)] + ABC[n % 61]; }; // 2 of them, always letters or digits: apps drop a "-" at the end of a link
+const placeOut = (text, pos) => clean(text).replace(/^(.*, [A-Z]{2}( \d{5})?), USA$/, '$1') + (pos ? '\x01' + pack(Math.round((pos.lat + 90) * 1e4), 4) + pack(Math.round((pos.lng + 180) * 1e4), 4) : '');
 export function shareCode(t) {
-  const data = [1, t.id, t.name, t.legs.map(l => [placeOut(l.from, l.fromId, l.fromPos), placeOut(l.to, l.toId, l.toPos), l.depart, l.stops || 0, (l.vias || []).map(v => placeOut(v.text, v.id, v.pos))])];
-  return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(data)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  let last = null;
+  const lines = [t.id, clean(t.name, 60), ...t.legs.map(l => {
+    const from = placeOut(l.from, l.fromPos), to = placeOut(l.to, l.toPos), same = from === last; last = to;
+    return [Math.round((Date.parse(l.depart + ':00Z') - EPOCH26) / 6e4).toString(36), (l.stops || 0).toString(36), same ? '' : from, to, ...(l.vias || []).map(v => placeOut(v.text, v.pos))].join('\t');
+  })];
+  const s = '2' + btoa(String.fromCharCode(...new TextEncoder().encode(lines.join('\n')))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return s + checkOf(s);
 }
-// A link comes from someone else: keep only what is well formed. null = not a trip
+const unbase = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)));
+// A link comes from someone else: keep only what is well formed. null = not a whole trip
 export function readShare(code) {
   try {
-    const [v, id, name, legs] = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(code.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))));
-    if (v !== 1 || !/^[a-z0-9]{6,24}$/.test(id) || !Array.isArray(legs)) return null;
-    const text = (x, n = 200) => typeof x === 'string' ? x.trim().slice(0, n) : '';
-    const place = p => { const o = { text: text(p?.[0]) }; if (Number.isFinite(p?.[1]) && Number.isFinite(p?.[2]) && Math.abs(p[1]) <= 90 && Math.abs(p[2]) <= 180) o.pos = { lat: p[1], lng: p[2] }; else if (typeof p?.[1] === 'string') o.id = text(p[1], 300); return o; };
-    const good = legs.slice(0, 14).map((l, i) => { const a = place(l[0]), b = place(l[1]); return { id: id + i, from: a.text, fromId: a.id, fromPos: a.pos, to: b.text, toId: b.id, toPos: b.pos, depart: l[2], stops: Math.min(600, Math.max(0, Math.round(+l[3] || 0))), vias: (Array.isArray(l[4]) ? l[4] : []).slice(0, 5).map(place).filter(v => v.text) }; })
+    let id, name, legs;
+    if (code[0] === '2') {
+      if (checkOf(code.slice(0, -2)) !== code.slice(-2)) return null;
+      const num = s => [...s].reduce((n, c) => n * 64 + ABC.indexOf(c), 0);
+      const place = s => { const [text, p] = s.split('\x01'); return p?.length === 8 ? [text, num(p.slice(0, 4)) / 1e4 - 90, num(p.slice(4)) / 1e4 - 180] : [text]; };
+      let lines, last; [id, name, ...lines] = unbase(code.slice(1, -2)).split('\n');
+      legs = lines.map(x => { const [at, stops, from, to, ...vias] = x.split('\t'), start = from ? place(from) : last; last = place(to); return [start, last, new Date(EPOCH26 + parseInt(at, 36) * 6e4).toISOString().slice(0, 16), parseInt(stops, 36), vias.map(place)]; });
+    } else { let v; [v, id, name, legs] = JSON.parse(unbase(code)); if (v !== 1) return null; } // links from the first version
+    if (!/^[a-z0-9]{6,24}$/.test(id) || !Array.isArray(legs)) return null;
+    const spot = p => { const o = { text: clean(p?.[0]) }; if (Number.isFinite(p?.[1]) && Number.isFinite(p?.[2]) && Math.abs(p[1]) <= 90 && Math.abs(p[2]) <= 180) o.pos = { lat: +p[1].toFixed(5), lng: +p[2].toFixed(5) }; else if (typeof p?.[1] === 'string') o.id = clean(p[1], 300); return o; };
+    const good = legs.slice(0, 14).map((l, i) => { const a = spot(l[0]), b = spot(l[1]); return { id: id + i, from: a.text, fromId: a.id, fromPos: a.pos, to: b.text, toId: b.id, toPos: b.pos, depart: l[2], stops: Math.min(600, Math.max(0, Math.round(+l[3] || 0))), vias: (Array.isArray(l[4]) ? l[4] : []).slice(0, 5).map(spot).filter(v => v.text) }; })
       .filter(l => l.from && l.to && typeof l.depart === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(l.depart) && !isNaN(Date.parse(l.depart)));
-    return good.length ? { id, name: text(name, 60) || good[0].to.split(',')[0], legs: good } : null;
+    return good.length ? { id, name: clean(name, 60) || good[0].to.split(',')[0], legs: good } : null;
   } catch { return null; }
 }
