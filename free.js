@@ -1,7 +1,9 @@
 // The free services, used when no Google key is saved. No account or key needed, all built on OpenStreetMap.
 //   Map: OpenFreeMap, drawn by MapLibre. Routes: OSRM, run by FOSSGIS. Places: Photon, run by komoot.
-//   When Photon is down: suggestions from Open-Meteo's city search, addresses and town names from Nominatim (which forbids search as you type).
+//   When Photon is down: suggestions from Open-Meteo's city search, whole addresses from Nominatim (which forbids search as you type),
+//   then from the city search, and town names from the list in cities.js.
 // They are shared public servers: at most 1 route and 1 Nominatim lookup a second, places asked for one after another, names looked up once per route.
+import { nearCity } from './cities.js';
 const STATES = Object.fromEntries('Alabama AL|Alaska AK|Arizona AZ|Arkansas AR|California CA|Colorado CO|Connecticut CT|Delaware DE|District of Columbia DC|Florida FL|Georgia GA|Hawaii HI|Idaho ID|Illinois IL|Indiana IN|Iowa IA|Kansas KS|Kentucky KY|Louisiana LA|Maine ME|Maryland MD|Massachusetts MA|Michigan MI|Minnesota MN|Mississippi MS|Missouri MO|Montana MT|Nebraska NE|Nevada NV|New Hampshire NH|New Jersey NJ|New Mexico NM|New York NY|North Carolina NC|North Dakota ND|Ohio OH|Oklahoma OK|Oregon OR|Pennsylvania PA|Rhode Island RI|South Carolina SC|South Dakota SD|Tennessee TN|Texas TX|Utah UT|Vermont VT|Virginia VA|Washington WA|West Virginia WV|Wisconsin WI|Wyoming WY'.split('|').map(s => [s.slice(0, -3), s.slice(-2)]));
 const LIBRARY = 'https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.0/dist/maplibre-gl';
 
@@ -41,20 +43,33 @@ const unique = list => { const seen = new Set(); return list.filter(x => x.text 
 const fromPhoton = j => unique((j.features || []).map(f => ({ text: label(f.properties || {}), pos: spot(f.geometry.coordinates[1], f.geometry.coordinates[0]) })));
 const ask = (text, near, limit) => ({ q: text, limit, lang: 'en', ...(near && { lat: near.lat, lon: near.lng }) });
 
-// Suggestions while typing. near: {lat, lng}, to prefer places close to it
-export const suggest = (text, near) => photon('api/', ask(text, near, 5), async () => {
-  const j = await get('https://geocoding-api.open-meteo.com/v1/search?' + new URLSearchParams({ name: text.split(',')[0], count: 5, language: 'en' }), 'address search');
-  return { cities: unique((j.results || []).map(c => ({ text: label({ name: c.name, state: c.admin1, country: c.country, countrycode: c.country_code }), pos: spot(c.latitude, c.longitude) }))) };
-}).then(j => j.cities || fromPhoton(j));
+const cities = async (name, count) => unique(((await get('https://geocoding-api.open-meteo.com/v1/search?' + new URLSearchParams({ name, count, language: 'en' }), 'address search')).results || [])
+  .map(c => ({ text: label({ name: c.name, state: c.admin1, country: c.country, countrycode: c.country_code }), pos: spot(c.latitude, c.longitude) })));
 
+// Suggestions while typing. near: {lat, lng}, to prefer places close to it
+export const suggest = (text, near) => photon('api/', ask(text, near, 5), async () => ({ list: await cities(text.split(',')[0], 5) })).then(j => j.list || fromPhoton(j));
+
+// Of these cities, the one in the state or country that the text names. "Omaha, NE" -> Omaha, NE
+export function rightCity(text, list) {
+  const words = text.split(',').map(x => x.trim().toLowerCase().replace(/\s+\d{5}$/, '')).filter(x => x && !/^(usa?|united states)$/.test(x)), want = words.length > 1 && words.at(-1);
+  const full = Object.fromEntries(Object.entries(STATES).map(([k, v]) => [k.toLowerCase(), v.toLowerCase()]));
+  return want ? list.find(c => c.text.toLowerCase().split(', ').slice(1).includes(full[want] || want)) : list[0];
+}
 // The best match for a whole address
-export const find = (text, near) => photon('api/', ask(text, near, 1), async () => ({ hits: (await askNominatim('search', { q: text, limit: 1 })).map(x => ({ text: label(fromNominatim(x)), pos: spot(x.lat, x.lon) })) }))
-  .then(j => (j.hits || fromPhoton(j))[0]);
+export const find = (text, near) => photon('api/', ask(text, near, 1), async () => {
+  try { return { list: (await askNominatim('search', { q: text, limit: 1 })).map(x => ({ text: label(fromNominatim(x)), pos: spot(x.lat, x.lon) })) }; }
+  catch (e) { // only the city, which the page then says: for a street address, the part after it
+    const parts = text.split(',').map(x => x.trim()), street = /^\d/.test(parts[0]) && parts.length > 1, hit = rightCity((street ? parts.slice(1) : parts).join(', '), await cities(parts[street ? 1 : 0], 10));
+    if (!hit) throw e;
+    return { list: [hit] };
+  }
+}).then(j => (j.list || fromPhoton(j))[0]);
 
 export async function townAt(p) {
-  const j = await photon('reverse', { lat: p.lat, lon: p.lng, limit: 1, layer: 'city', radius: 40, lang: 'en' }, async () => ({ town: fromNominatim(await askNominatim('reverse', { lat: p.lat, lon: p.lng, zoom: 10 })) }));
-  const q = j.town ? { ...j.town, name: j.town.city } : j.features?.[0]?.properties;
-  return q && [q.name, q.countrycode === 'US' ? STATES[q.state] : q.state].filter(Boolean).join(', ');
+  const j = await photon('reverse', { lat: p.lat, lon: p.lng, limit: 1, layer: 'city', radius: 40, lang: 'en' }, () => ({ near: nearCity(p) }));
+  if ('near' in j) return j.near;
+  const q = j.features?.[0]?.properties;
+  return q ? [q.name, q.countrycode === 'US' ? STATES[q.state] : q.state].filter(Boolean).join(', ') : nearCity(p);
 }
 
 // stops: [{lat, lng}] from start to end, by way of the ones between

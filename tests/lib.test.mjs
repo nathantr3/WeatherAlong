@@ -41,3 +41,9 @@ test('share link: round trip, and only well formed plans', () => {
   for (const bad of ['', 'abc', code.slice(5), L.shareCode({ ...t, id: '"><x' }), L.shareCode({ ...t, legs: [{ ...t.legs[0], depart: 'x' }] })]) assert.equal(L.readShare(bad), null);
 });
 test('Nominatim address in our words', () => assert.equal(Free.label(Free.fromNominatim({ name: '', address: { house_number: '1504', road: 'Harney Street', city: 'Omaha', state: 'Nebraska', country_code: 'us' } })), '1504 Harney Street, Omaha, NE'));
+import { nearCity } from '../cities.js';
+test('backup names and cities', () => {
+  assert.equal(nearCity({ lat: 41.26, lng: -95.94 }), 'Omaha'); assert.equal(nearCity({ lat: 41.12, lng: -101.2 }), 'Near North Platte'); assert.equal(nearCity({ lat: 40.4, lng: -3.7 }), '');
+  const list = ['Portland, OR', 'Portland, ME', 'Segovia, Castile and León, Spain'].map(text => ({ text }));
+  assert.equal(Free.rightCity('Portland, ME', list).text, 'Portland, ME'); assert.equal(Free.rightCity('Portland, Oregon, USA', list).text, 'Portland, OR'); assert.equal(Free.rightCity('Portland', list).text, 'Portland, OR'); assert.equal(Free.rightCity('Portland, TX', list), undefined); assert.equal(Free.rightCity('Portland, ME 04101', list).text, 'Portland, ME'); assert.equal(Free.rightCity('Segovia, Spain', list).text, list[2].text);
+});

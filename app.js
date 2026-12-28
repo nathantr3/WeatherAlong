@@ -214,7 +214,7 @@ function legVerdict(l) {
   const s = lastSnap(l);
   if (!s) return l.depart.slice(0, 10) > L.lastForecastDay() ? { level: -1, text: `Too early: first forecast ${dayName(L.addDays(l.depart.slice(0, 10), 1 - L.FORECAST_DAYS))}` } : { level: -1, text: 'Not checked yet' };
   const b = L.worst(s.w), p = l.route.pts[b.i];
-  const where = b.i === 0 ? 'at the start' : b.i === l.route.pts.length - 1 ? 'on arrival' : `near ${p.name || miles(p.dist)}`;
+  const where = b.i === 0 ? 'at the start' : b.i === l.route.pts.length - 1 ? 'on arrival' : (/^(Near| ?\d)/.test(p.name || '') ? p.name.replace(/^Near/, 'near') : p.name ? 'near ' + p.name : miles(p.dist) + ' along');
   const gaps = s.w.some(x => !x) ? ' (end of the drive is past the forecast range)' : '';
   return { level: b.level, text: (b.level ? `${LEVEL[b.level]}: ${b.why} ${where}` : LEVEL[0]) + gaps };
 }
