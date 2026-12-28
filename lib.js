@@ -149,3 +149,22 @@ export function trend(w, old) { // 1 worse, -1 better, 0 same
   const both = w.map((x, i) => x && old[i] ? i : -1).filter(i => i >= 0);
   return Math.sign(sum(both.map(i => w[i])) - sum(both.map(i => old[i])));
 }
+
+// WIDGET CODE. A trip in at most 100 characters, to paste into the Home Screen widget. The widget's parse() is the twin of this.
+// "W", then for each drive: 4 characters of start (5 minute steps from 2026), 2 of length, 1 number of points, 5 for each point (0.01 degree). Last: a check.
+const ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_', STEP = 300;
+const pack = (n, len) => { let s = ''; while (len--) { s = ABC[n % 64] + s; n = Math.floor(n / 64); } return s; };
+export function widgetCode(legs) { // legs: [{unix, pts}], in order. The first 5 fit.
+  const use = legs.slice(0, 5), room = Math.floor((98 - 7 * use.length) / 5), total = use.reduce((t, l) => t + l.pts.at(-1).off, 0);
+  const n = use.map(l => Math.max(2, Math.min(9, Math.floor(room * l.pts.at(-1).off / total))));
+  while (n.reduce((a, b) => a + b) > room) n[n.indexOf(Math.max(...n))]--;
+  let s = 'W';
+  use.forEach((l, i) => {
+    s += pack(Math.round((l.unix - Date.UTC(2026, 0, 1) / 1000) / STEP), 4) + pack(Math.max(1, Math.round(l.pts.at(-1).off / STEP)), 2) + pack(n[i], 1);
+    for (let k = 0; k < n[i]; k++) { // the saved points are evenly spaced in time, so a point between two is a share of the way
+      const x = k * (l.pts.length - 1) / (n[i] - 1), a = l.pts[Math.floor(x)], b = l.pts[Math.ceil(x)], f = x % 1;
+      s += pack(Math.round((a.lat + (b.lat - a.lat) * f + 90) * 100) * 36001 + Math.round((a.lng + (b.lng - a.lng) * f + 180) * 100), 5);
+    }
+  });
+  return s + ABC[[...s].reduce((a, c) => (a * 7 + ABC.indexOf(c)) % 61, 0)];
+}

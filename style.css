@@ -60,7 +60,7 @@ legend+*{clear:both}
 .hist div{flex:none;background:var(--panel);border-radius:8px;padding:8px 12px;font-size:14px;line-height:1.3;max-width:170px}
 .hist b{display:flex;gap:7px;align-items:center}
 .empty{padding:20px 0 0}
-#toast{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));margin:auto;max-width:520px;background:#161a19;color:#fff;border:1px solid #54605c;padding:14px 16px;border-radius:10px;z-index:9}
+#toast{overflow-wrap:anywhere;-webkit-user-select:all;user-select:all;position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));margin:auto;max-width:520px;background:#161a19;color:#fff;border:1px solid #54605c;padding:14px 16px;border-radius:10px;z-index:9}
 ol li,ul.plain li{margin:8px 0}
 @media(min-width:900px){.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,460px);gap:32px}.split #map{position:sticky;top:64px;height:calc(100vh - 84px);margin:0 0 0 -16px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

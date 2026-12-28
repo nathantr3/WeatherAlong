@@ -25,3 +25,6 @@ test('uses the units the reply names', () => {
   const mk = u => L.readWeather({ timezone: 'UTC', hourly_units: u, hourly: { time: [0], temperature_2m: [1], snowfall: [2.54], visibility: [5280] } }, [{ off: 0 }], '1970-01-01T00:00').w[0];
   assert.equal(mk({ snowfall: 'cm', visibility: 'ft' }).snow.toFixed(3), '1.000'); assert.equal(mk({ visibility: 'ft' }).vis, 1); assert.ok(Math.abs(mk({ visibility: 'm' }).vis - 3.28) < .01);
 });
+test('widget code: fits 100 characters for 1 to 5 drives', () => {
+  for (let n = 1; n <= 6; n++) { const legs = [...Array(n)].map((_, i) => ({ unix: Date.UTC(2027, 0, 2 + i, 20) / 1000, pts: [...Array(13)].map((_, k) => ({ lat: 38.83 + k * .2, lng: -104.82 + k * .7, off: k * 2595 })) })); const c = L.widgetCode(legs); assert.ok(c.length <= 100, n + ':' + c.length); assert.match(c, /^W[\w-]+$/); }
+});

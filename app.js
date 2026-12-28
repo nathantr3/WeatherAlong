@@ -154,6 +154,12 @@ async function checkLeg(leg) {
       leg.snaps = [...(leg.snaps || []).filter(s => s.day !== day), { day, at: Date.now(), w }].slice(-21);
     }
   }
+  else if (!leg.unix) { // too early for a forecast: still learn the time zones, for the clock times and the widget code
+    try {
+      const p = leg.route.pts, z = await (await fetch('https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({ latitude: p.map(x => x.lat).join(), longitude: p.map(x => x.lng).join(), daily: 'weather_code', forecast_days: 1, timezone: 'auto' }))).json();
+      if (Array.isArray(z) && z.length === p.length) { leg.zones = z.map(x => x.timezone); leg.unix = L.wallToUnix(leg.depart, leg.zones[0]); }
+    } catch { /* tried again at the next check */ }
+  }
   await naming;
 }
 const running = new Map();
@@ -197,9 +203,17 @@ function showTrips() {
 }
 
 function showTrip(t) {
-  view.innerHTML = `<div class="split"><div id="map"><p class="soft">Loading map</p></div><div><h1>${esc(t.name)}</h1><p id="status" class="soft small"></p><div id="legs"></div><div class="row"><button id="again" class="main">Check forecast now</button><a class="btn" href="#edit-${esc(t.id)}">Edit trip</a><button id="del" class="danger">Delete</button></div><p class="soft small">Drive times are without traffic. Forecasts more than a week out often change. Check road conditions before you leave.</p></div></div>`;
+  view.innerHTML = `<div class="split"><div id="map"><p class="soft">Loading map</p></div><div><h1>${esc(t.name)}</h1><p id="status" class="soft small"></p><div id="legs"></div><div class="row"><button id="again" class="main">Check forecast now</button><button id="wid">Copy for widget</button><a class="btn" href="#edit-${esc(t.id)}">Edit trip</a><button id="del" class="danger">Delete</button></div><p class="soft small">Drive times are without traffic. Forecasts more than a week out often change. Check road conditions before you leave.</p></div></div>`;
   fillTrip(t); drawMap(t);
   $('#again').onclick = () => refresh(t, true);
+  $('#wid').onclick = async () => {
+    const legs = t.legs.filter(l => !over(l));
+    if (!legs.length) return toast('This trip is over.');
+    if (legs.some(l => !l.route || !l.unix)) return toast('Check the forecast first, then copy the code.');
+    const code = L.widgetCode(legs.map(l => ({ unix: l.unix, pts: l.route.pts })));
+    try { await navigator.clipboard.writeText(code); toast(`Copied. Hold the widget, tap Edit Widget and paste it into Text.${legs.length > 5 ? ' It holds the next 5 drives.' : ''}`); }
+    catch { toast('Copy this code: ' + code); }
+  };
   $('#del').onclick = e => {
     if (e.target.dataset.sure) { trips = trips.filter(x => x !== t); save(); location.hash = '#trips'; return; }
     e.target.dataset.sure = 1; e.target.textContent = 'Tap again to delete';
