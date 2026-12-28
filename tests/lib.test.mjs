@@ -28,3 +28,9 @@ test('uses the units the reply names', () => {
 test('widget code: fits 100 characters for 1 to 5 drives', () => {
   for (let n = 1; n <= 6; n++) { const legs = [...Array(n)].map((_, i) => ({ unix: Date.UTC(2027, 0, 2 + i, 20) / 1000, pts: [...Array(13)].map((_, k) => ({ lat: 38.83 + k * .2, lng: -104.82 + k * .7, off: k * 2595 })) })); const c = L.widgetCode(legs); assert.ok(c.length <= 100, n + ':' + c.length); assert.match(c, /^W[\w-]+$/); }
 });
+import * as Free from '../free.js';
+test('free search labels', () => {
+  assert.equal(Free.label({ name: 'Omaha', state: 'Nebraska', countrycode: 'US', type: 'city' }), 'Omaha, NE');
+  assert.equal(Free.label({ housenumber: '12', street: 'Main Street', city: 'Waukesha', state: 'Wisconsin', countrycode: 'US', type: 'house' }), '12 Main Street, Waukesha, WI');
+  assert.equal(Free.label({ name: 'Segovia', state: 'Castile and León', country: 'Spain', countrycode: 'ES' }), 'Segovia, Castile and León, Spain');
+});

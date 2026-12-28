@@ -3,16 +3,18 @@
 Map a drive and see the forecast for each stretch at the hour you'll be there. Save trips and watch how the forecast changes as the day gets closer.
 
 - Plain HTML, CSS and JavaScript. No build step, no server.
-- Routes and map: Google Maps Platform. Weather: [Open-Meteo](https://open-meteo.com/) (free for non-commercial use, 16 days ahead).
+- Works with no key or account: map by [OpenFreeMap](https://openfreemap.org/), routes by [OSRM at FOSSGIS](https://routing.openstreetmap.de/about.html), address search by [Photon](https://photon.komoot.io/), data by OpenStreetMap contributors. These are shared public servers for light, personal use.
+- Optional: save your own Google Maps key in the app to use Google's map, routes and address search instead.
+- Weather: [Open-Meteo](https://open-meteo.com/) (free for non-commercial use, 16 days ahead).
 - Trips are saved in your browser. Use **Settings > Export trips** to back them up.
 
 ## Run it
 
 Hosted on GitHub Pages: **Settings > Pages > Deploy from a branch > main, / (root)**.
 
-## The Google Maps key
+## The Google Maps key (optional)
 
-**Never commit a key to this repo.** The app asks for it once under Settings and keeps it in that browser only.
+**Never commit a key to this repo.** Paste it in the app under Settings, which keeps it in that browser only.
 
 To get one: [Google Maps credentials](https://console.cloud.google.com/google/maps-apis/credentials). Turn on Maps JavaScript API, Places API (New), Routes API and Geocoding API. Restrict the key to those four, and to the website `https://YOURNAME.github.io/*`. Keep the restriction at the site level with no folder: browsers send Google only the site's address.
 
