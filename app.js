@@ -61,9 +61,10 @@ async function findRoute(leg) {
   const place = (text, id) => id ? { placeId: id } : { address: text };
   const j = await google('https://routes.googleapis.com/directions/v2:computeRoutes',
     'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline,routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration',
-    { origin: place(leg.from, leg.fromId), destination: place(leg.to, leg.toId), travelMode: 'DRIVE', routingPreference: 'TRAFFIC_UNAWARE' });
+    { origin: place(leg.from, leg.fromId), destination: place(leg.to, leg.toId), travelMode: 'DRIVE', routingPreference: 'TRAFFIC_UNAWARE',
+      ...(leg.vias?.length && { intermediates: leg.vias.map(v => ({ ...place(v.text, v.id), via: true })) }) }); // pass through, no stop: still one drive
   const r = j.routes?.[0];
-  if (!r?.polyline?.encodedPolyline) throw new Error(`No driving route found from ${short(leg.from)} to ${short(leg.to)}. Check both addresses.`);
+  if (!r?.polyline?.encodedPolyline) throw new Error(`No driving route found from ${short(leg.from)} to ${short(leg.to)}. Check ${leg.vias?.length ? 'the addresses and via points' : 'both addresses'}.`);
   const sec = s => parseFloat(s) || 0, dist = r.distanceMeters || 0, dur = sec(r.duration);
   const steps = (r.legs || []).flatMap(l => l.steps || []).map(s => ({ dist: s.distanceMeters || 0, dur: sec(s.staticDuration) }));
   return { at: Date.now(), dist, dur, poly: r.polyline.encodedPolyline, pts: L.samplePoints(L.decodePolyline(r.polyline.encodedPolyline), steps, dist, dur, leg.stops || 0) };
@@ -164,15 +165,15 @@ async function checkLeg(leg) {
 }
 const running = new Map();
 function checkTrip(trip, force) {
-  if (running.has(trip.id)) return running.get(trip.id);
+  if (running.has(trip)) return running.get(trip);
   const due = trip.legs.filter(l => !over(l) && (force || !l.checked || Date.now() - l.checked > 36e5));
   if (!due.length || !key()) return Promise.resolve();
   const p = (async () => {
     trip.error = '';
     for (const l of due) try { await checkLeg(l); } catch (e) { l.checked = 0; trip.error = e.message; }
     if (trips.includes(trip)) save();
-  })().finally(() => running.delete(trip.id));
-  running.set(trip.id, p); return p;
+  })().finally(() => running.delete(trip));
+  running.set(trip, p); return p;
 }
 
 /* ---------- pages ---------- */
@@ -223,7 +224,7 @@ function showTrip(t) {
 }
 async function refresh(t, force) {
   const p = checkTrip(t, force), here = () => location.hash === '#trip-' + t.id && $('#status');
-  if (running.has(t.id) && here()) { $('#status').textContent = 'Checking the route and forecast'; $('#again').disabled = true; }
+  if (running.has(t) && here()) { $('#status').textContent = 'Checking the route and forecast'; $('#again').disabled = true; }
   await p;
   if (here()) { $('#again').disabled = false; fillTrip(t); drawMap(t); }
 }
@@ -243,9 +244,9 @@ function fillTrip(t) {
       return `<li><button data-leg="${n}" data-i="${i}"><span class="when">${when}</span>${icon(k)}<span class="where">${g.level ? `<span class="dot lv l${g.level}" role="img" aria-label="${LEVEL[g.level]}"></span>` : ''}${esc(where)}<span class="what">${bits}</span>${c ? `<span class="chg">${esc(c)}</span>` : ''}</span><span class="temp">${w.t}°</span></button></li>`;
     }).join('') : '';
     const hist = l.snaps?.length > 1 ? `<h3 class="small">How this forecast has moved</h3><div class="hist">${l.snaps.map(x => { const b = L.worst(x.w); return `<div><b>${dot(b.level)}${dayName(x.day)}</b>${b.level ? esc(b.why) : 'no trouble'}</div>`; }).join('')}</div>` : '';
-    return `<section><h2>${esc(short(l.from))} to ${esc(short(l.to))}</h2><div class="leghead"><span>${dayName(l.depart.slice(0, 10))}, ${clock(l.depart)}</span>${r ? `<span>${miles(r.dist)}</span><span>${span(r.dur)}${l.stops ? ` + ${span(l.stops * 60)} of stops` : ''}</span>` : ''}</div><div class="verdict">${dot(v.level)}<span>${esc(v.text)}</span></div>${hist}<ul class="pts">${rows}</ul></section>`;
+    return `<section><h2>${esc(short(l.from))} to ${esc(short(l.to))}</h2><div class="leghead"><span>${dayName(l.depart.slice(0, 10))}, ${clock(l.depart)}</span>${r ? `<span>${miles(r.dist)}</span><span>${span(r.dur)}${l.stops ? ` + ${span(l.stops * 60)} of stops` : ''}</span>` : ''}${l.vias?.length ? `<span>Via ${esc(l.vias.map(v => short(v.text)).join(', '))}</span>` : ''}${over(l) ? '' : `<a href="#edit-${esc(t.id)}" data-via="${n}">Change route</a>`}</div><div class="verdict">${dot(v.level)}<span>${esc(v.text)}</span></div>${hist}<ul class="pts">${rows}</ul></section>`;
   }).join('');
-  $('#legs').onclick = e => { const b = e.target.closest('button[data-i]'); if (b && map) { const p = t.legs[b.dataset.leg].route.pts[b.dataset.i]; map.panTo({ lat: p.lat, lng: p.lng }); if (map.getZoom() < 9) map.setZoom(9); if (innerWidth < 900) scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); } };
+  $('#legs').onclick = e => { const c = e.target.closest('a[data-via]'); if (c) { openVia = +c.dataset.via; return; } const b = e.target.closest('button[data-i]'); if (b && map) { const p = t.legs[b.dataset.leg].route.pts[b.dataset.i]; map.panTo({ lat: p.lat, lng: p.lng }); if (map.getZoom() < 9) map.setZoom(9); if (innerWidth < 900) scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); } };
 }
 
 let map, drawTurn = 0;
@@ -282,25 +283,35 @@ async function drawMap(t) {
   } catch (e) { if (my === drawTurn && el.isConnected) say(e.message); }
 }
 
+const MAX_VIAS = 5;
+let openVia = null; // set by "Change route" on the trip page: the drive that gets a new via field
+const viaText = l => (l.vias || []).map(v => v.text).join('|');
 function showEditor(t) {
   const tomorrow = L.addDays(localYmd(), 1) + 'T08:00';
   const draft = t ? structuredClone(t) : { id: uid(), name: '', legs: [{ id: uid(), from: '', to: '', depart: tomorrow, stops: 0 }] };
-  const read = () => { draft.name = $('#name').value; draft.legs.forEach((l, i) => { l.from = $('#from' + i).value.trim(); l.to = $('#to' + i).value.trim(); l.depart = $('#depart' + i).value; l.stops = Math.min(600, Math.max(0, Math.round(+$('#stops' + i).value || 0))); }); };
+  const read = () => { draft.name = $('#name').value; draft.legs.forEach((l, i) => { l.from = $('#from' + i).value.trim(); l.to = $('#to' + i).value.trim(); (l.vias || []).forEach((v, k) => v.text = $(`#via${i}-${k}`).value.trim()); l.depart = $('#depart' + i).value; l.stops = Math.min(600, Math.max(0, Math.round(+$('#stops' + i).value || 0))); }); };
   const paint = () => {
     view.innerHTML = `<form class="trip"><h1>${t ? 'Edit trip' : 'Plan a trip'}</h1><label for="name">Trip name (optional)</label><input id="name" maxlength="60" autocomplete="off" value="${esc(draft.name)}">
     ${draft.legs.map((l, i) => `<fieldset><legend>${draft.legs.length > 1 ? 'Drive ' + (i + 1) : 'The drive'}${draft.legs.length > 1 ? `<button type="button" class="danger" data-rm="${i}">Remove</button>` : ''}</legend>
       <label for="from${i}">From</label><div class="ac"><input id="from${i}" required maxlength="200" autocomplete="off" placeholder="Address or city" value="${esc(l.from)}"></div>
+      ${(l.vias || []).map((v, k) => `<label for="via${i}-${k}">Via</label><div class="viarow"><div class="ac"><input id="via${i}-${k}" maxlength="200" autocomplete="off" placeholder="Town or place to drive through" value="${esc(v.text)}"></div><button type="button" class="danger" data-rmvia="${i}-${k}" aria-label="Remove via ${k + 1}">Remove</button></div>`).join('')}
+      ${(l.vias || []).length < MAX_VIAS ? `<button type="button" class="addvia" data-addvia="${i}">${l.vias?.length ? 'Add another via' : 'Add a via'}</button>` : ''}
       <label for="to${i}">To</label><div class="ac"><input id="to${i}" required maxlength="200" autocomplete="off" placeholder="Address or city" value="${esc(l.to)}"></div>
       <div class="two"><div><label for="depart${i}">Leave at (local time there)</label><input id="depart${i}" type="datetime-local" required value="${esc(l.depart)}"></div><div><label for="stops${i}">Stops (minutes)</label><input id="stops${i}" type="number" inputmode="numeric" min="0" max="600" value="${l.stops || 0}"></div></div></fieldset>`).join('')}
     <div class="row"><button type="button" id="add">Add another day</button></div><div class="row"><button class="main">Save and check weather</button><a class="btn" href="${t ? '#trip-' + esc(t.id) : '#trips'}">Cancel</a></div></form>`;
-    draft.legs.forEach((l, i) => { suggest($('#from' + i), id => l.fromId = id); suggest($('#to' + i), id => l.toId = id); });
+    draft.legs.forEach((l, i) => { suggest($('#from' + i), id => l.fromId = id); suggest($('#to' + i), id => l.toId = id); (l.vias || []).forEach((v, k) => suggest($(`#via${i}-${k}`), id => v.id = id)); });
+    const addVia = i => { const l = draft.legs[i]; (l.vias ??= []).push({ text: '', id: '' }); paint(); $(`#via${i}-${l.vias.length - 1}`).focus(); };
+    view.querySelectorAll('[data-addvia]').forEach(b => b.onclick = () => { read(); addVia(+b.dataset.addvia); });
+    view.querySelectorAll('[data-rmvia]').forEach(b => b.onclick = () => { read(); const [i, k] = b.dataset.rmvia.split('-'); draft.legs[i].vias.splice(k, 1); paint(); });
+    if (openVia != null) { const i = openVia; openVia = null; if (draft.legs[i] && (draft.legs[i].vias || []).length < MAX_VIAS) addVia(i); }
     $('#add').onclick = () => { read(); const p = draft.legs.at(-1), d = p.depart || tomorrow; draft.legs.push({ id: uid(), from: p.to, fromId: p.toId, to: '', depart: L.addDays(d.slice(0, 10), 1) + d.slice(10), stops: 0 }); paint(); $('#to' + (draft.legs.length - 1)).focus(); };
     view.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { read(); draft.legs.splice(b.dataset.rm, 1); paint(); });
     $('form').onsubmit = e => {
       e.preventDefault(); read();
       draft.legs.sort((a, b) => a.depart < b.depart ? -1 : 1);
+      for (const l of draft.legs) l.vias = (l.vias || []).filter(v => v.text);
       for (const l of draft.legs) { // a changed drive starts its forecast history again
-        const o = t?.legs.find(x => x.id === l.id), moved = !o || o.from !== l.from || o.to !== l.to || o.stops !== l.stops;
+        const o = t?.legs.find(x => x.id === l.id), moved = !o || o.from !== l.from || o.to !== l.to || o.stops !== l.stops || viaText(o) !== viaText(l);
         if (moved) l.route = null;
         if (moved || o.depart !== l.depart) { l.snaps = []; l.checked = 0; l.unix = l.zones = null; }
       }
@@ -333,7 +344,7 @@ function showSettings() {
       const j = JSON.parse(await e.target.files[0].text()), str = x => String(x ?? '').slice(0, 200);
       if (j.app !== 'WeatherAlong' || !Array.isArray(j.trips)) throw 0;
       // Take only the plan itself from a file, then look everything up fresh, unless the saved results are well formed
-      const good = j.trips.map(t => ({ id: /^[a-z0-9]+$/.test(t.id) ? t.id : uid(), name: str(t.name), legs: t.legs.filter(l => /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(l.depart)).map(l => ({ id: str(l.id), from: str(l.from), fromId: str(l.fromId), to: str(l.to), toId: str(l.toId), depart: l.depart, stops: +l.stops || 0, ...history(l) })) })).filter(t => t.legs.length);
+      const good = j.trips.map(t => ({ id: /^[a-z0-9]+$/.test(t.id) ? t.id : uid(), name: str(t.name), legs: t.legs.filter(l => /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(l.depart)).map(l => ({ id: str(l.id), from: str(l.from), fromId: str(l.fromId), to: str(l.to), toId: str(l.toId), vias: (Array.isArray(l.vias) ? l.vias : []).slice(0, MAX_VIAS).map(v => ({ text: str(v?.text), id: str(v?.id) })).filter(v => v.text), depart: l.depart, stops: +l.stops || 0, ...history(l) })) })).filter(t => t.legs.length);
       const ids = new Set(good.map(t => t.id)); trips = [...trips.filter(t => !ids.has(t.id)), ...good];
       if (save()) { toast(`Imported ${good.length} trip${good.length === 1 ? '' : 's'}.`); location.hash = '#trips'; }
     } catch { toast('That file is not a WeatherAlong backup.'); }
