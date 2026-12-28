@@ -78,7 +78,7 @@ async function freeRoute(leg) {
   const guessed = [];
   const locate = async (text, pos, near) => { // text that was not picked from the list: take the best match, and say which
     if (pos) return pos;
-    const [hit] = await Free.search(text, near, 1);
+    const hit = await Free.find(text, near);
     if (!hit) throw new Error(`Could not find "${text}". Try the town, or pick a suggestion as you type.`);
     if (hit.text.toLowerCase() !== text.toLowerCase()) guessed.push(`${short(text)}: ${hit.text}`);
     return hit.pos;
@@ -142,7 +142,7 @@ function suggest(input, near, onPick) {
     if ((g && suggestOff) || text.length < 3) return close();
     timer = setTimeout(async () => {
       try {
-        const list = await (g ? googleSuggest(text) : Free.search(text, near()));
+        const list = await (g ? googleSuggest(text) : Free.suggest(text, near()));
         if (my !== turn) return;
         box.replaceChildren(...list.map(p => {
           const li = document.createElement('li'), b = document.createElement('button');
@@ -170,7 +170,6 @@ async function checkLeg(leg) {
       leg.route = fresh;
     } catch (e) { if (!leg.route) throw e; routeProblem = e; } // the old route still tells the weather
   }
-  const naming = nameTowns(leg);
   const url = L.weatherUrl(leg.route.pts, leg.depart);
   leg.checked = Date.now();
   if (url) {
@@ -190,7 +189,6 @@ async function checkLeg(leg) {
       if (Array.isArray(z) && z.length === p.length) { leg.zones = z.map(x => x.timezone); leg.unix = L.wallToUnix(leg.depart, leg.zones[0]); }
     } catch { /* tried again at the next check */ }
   }
-  await naming;
   if (routeProblem) throw routeProblem;
 }
 const running = new Map();
@@ -202,6 +200,10 @@ function checkTrip(trip, force) {
     trip.error = '';
     for (const l of due) try { await checkLeg(l); } catch (e) { l.checked = 0; trip.error = e.message; }
     if (trips.includes(trip)) save();
+    Promise.all(due.map(nameTowns)).then(() => { // names can take a while: the forecast does not wait for them
+      if (!trips.includes(trip)) return;
+      save(); if (location.hash === '#trip-' + trip.id && $('#legs') && !running.has(trip)) fillTrip(trip); else if (location.hash === '#trips' || !location.hash) showTrips();
+    });
   })().finally(() => running.delete(trip));
   running.set(trip, p); return p;
 }
@@ -230,13 +232,18 @@ function showTrips() {
     const count = tripOver(t) ? '<span class="count">Done</span>' : days > 0 ? `<span class="count">${days}<small>day${days > 1 ? 's' : ''}</small></span>` : `<span class="count"><small>${days === 0 ? 'Today' : 'On trip'}</small></span>`;
     return `<a class="card" href="#trip-${esc(t.id)}">${count}<b>${esc(t.name)}</b><span class="soft small">${dayName(start)}${t.legs.length > 1 ? `, ${t.legs.length} drives` : ''}${tr ? `. ${tr}` : ''}</span><span class="state small">${dot(v.level)}<span>${esc(v.text)}</span></span></a>`;
   };
-  view.innerHTML = `<h1>Your trips</h1>${sorted.length ? sorted.map(card).join('') : '<p class="empty">Plan a drive to see the forecast for each stretch at the hour you\'ll be there. Saved trips are checked again each time you open the app.</p>'}<div class="row"><a class="btn main" href="#new">Plan a trip</a></div>`;
+  view.innerHTML = `<h1>Your trips</h1>${sorted.length ? sorted.map(card).join('') : '<p class="empty">Plan a drive to see the forecast for each stretch at the hour you\'ll be there. Saved trips are checked again each time you open the app.</p>'}<div class="row"><a class="btn main" href="#new">Plan a trip</a><a class="btn" href="#open">Open a shared link</a></div>`;
 }
 
 function showTrip(t) {
-  view.innerHTML = `<div class="split"><div id="map"><p class="soft">Loading map</p></div><div><h1>${esc(t.name)}</h1><p id="status" class="soft small"></p><div id="legs"></div><div class="row"><button id="again" class="main">Check forecast now</button><button id="wid">Copy for widget</button><a class="btn" href="#edit-${esc(t.id)}">Edit trip</a><button id="del" class="danger">Delete</button></div><p class="soft small">Drive times are without traffic. Forecasts more than a week out often change. Check road conditions before you leave.</p></div></div>`;
+  view.innerHTML = `<div class="split"><div id="map"><p class="soft">Loading map</p></div><div><h1>${esc(t.name)}</h1><p id="status" class="soft small"></p><div id="legs"></div><div class="row"><button id="again" class="main">Check forecast now</button><button id="share">Share trip</button><button id="wid">Copy for widget</button><a class="btn" href="#edit-${esc(t.id)}">Edit trip</a><button id="del" class="danger">Delete</button></div><p class="soft small">Drive times are without traffic. Forecasts more than a week out often change. Check road conditions before you leave. A shared link holds this trip's addresses and times, so send it only to people you trust with them.</p></div></div>`;
   fillTrip(t); drawMap(t);
   $('#again').onclick = () => refresh(t, true);
+  $('#share').onclick = async () => {
+    const url = location.origin + location.pathname + '#share-' + L.shareCode(t);
+    if (navigator.share) try { return await navigator.share({ title: t.name + ' on WeatherAlong', url }); } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(url); toast('Link copied. Paste it in a message to a friend.'); } catch { toast(url); }
+  };
   $('#wid').onclick = async () => {
     const legs = t.legs.filter(l => !over(l));
     if (!legs.length) return toast('This trip is over.');
@@ -327,6 +334,22 @@ async function drawGoogle(el, lines, pins, wanted) {
   return { focus: p => { m.panTo({ lat: p.lat, lng: p.lng }); if (m.getZoom() < 9) m.setZoom(9); }, remove() {} };
 }
 
+// A link from a friend: save the trip and show it. If a different version is already here, ask.
+function receive(code) {
+  const t = L.readShare(code), go = id => location.replace('#trip-' + id);
+  if (!t) { toast('That link does not hold a trip. Ask your friend to send it again.'); return location.replace('#trips'); }
+  const mine = trips.find(x => x.id === t.id);
+  if (mine && L.shareCode(mine) === code) return go(t.id);
+  if (!mine) { trips.push(t); if (save()) toast('Saved to your trips.'); return go(t.id); }
+  view.innerHTML = `<h1>${esc(t.name)}</h1><p>You already have this trip, and the link has different places or times.</p><div class="row"><button id="take" class="main">Update my trip</button><a class="btn" href="#trip-${esc(t.id)}">Keep mine</a></div>`;
+  $('#take').onclick = () => { trips = trips.map(x => x === mine ? t : x); if (save()) go(t.id); };
+}
+// The Home Screen app cannot be opened by a link, so a link can be pasted in
+function showOpen() {
+  view.innerHTML = `<form class="trip"><h1>Open a shared link</h1><label for="link">Paste the link your friend sent</label><input id="link" required autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url"><div class="row"><button class="main">Save trip</button><a class="btn" href="#trips">Cancel</a></div></form>`;
+  $('form').onsubmit = e => { e.preventDefault(); receive($('#link').value.match(/#share-([\w-]+)/)?.[1] || ''); };
+}
+
 const MAX_VIAS = 5;
 let openVia = null; // set by "Change route" on the trip page: the drive that gets a new via field
 const viaText = l => (l.vias || []).map(v => v.text).join('|');
@@ -375,7 +398,7 @@ function showSettings() {
   <h2>Back up your trips</h2><p>Trips live only in this browser. A backup holds your trips and their forecast history, never your key.</p><div class="row"><button id="out">Export trips</button><button id="in">Import trips</button><input id="file" type="file" accept=".json,application/json" hidden></div>
   <h2>What the colors mean</h2><ul class="plain" style="list-style:none;padding:0"><li class="state">${dot(0)}<span>No trouble expected.</span></li><li class="state">${dot(1)}<span>Take care: snow, fog, steady rain, rain near freezing, or gusts of 38 mph or more.</span></li><li class="state">${dot(2)}<span>Rough: likely freezing rain or thunderstorms, heavy snow or rain, gusts of 50 mph or more, or visibility under a quarter mile.</span></li></ul>
   <p class="soft small">These are this app's own rules of thumb, not official warnings. Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a>.</p>
-  <p class="soft small">The free map uses <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>, routes from <a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener">OSRM by FOSSGIS</a> and address search by <a href="https://photon.komoot.io/" target="_blank" rel="noopener">Photon</a>, all with data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. These services see the places you look up. They are shared and run for free, so please go easy on them.</p></div>`;
+  <p class="soft small">The free map uses <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>, routes from <a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener">OSRM by FOSSGIS</a> and address search by <a href="https://photon.komoot.io/" target="_blank" rel="noopener">Photon</a>, with <a href="https://nominatim.org/" target="_blank" rel="noopener">Nominatim</a> and Open-Meteo as backups, all with data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. These services see the places you look up. They are shared and run for free, so please go easy on them.</p></div>`;
   $('#kf').onsubmit = e => { e.preventDefault(); if (store.set('wa.key', $('#gkey').value.trim())) { trips.forEach(t => t.error = ''); location.hash = '#trips'; location.reload(); } };
   if (has) $('#rm').onclick = () => { localStorage.removeItem('wa.key'); location.reload(); };
   $('#out').onclick = async () => {
@@ -412,6 +435,8 @@ function show() {
   const h = location.hash.slice(1), find = p => h.startsWith(p) && trips.find(t => t.id === h.slice(p.length));
   let t;
   if (h === 'settings') showSettings();
+  else if (h.startsWith('share-')) receive(h.slice(6));
+  else if (h === 'open') showOpen();
   else if (h === 'new') showEditor();
   else if (t = find('edit-')) showEditor(t);
   else if (t = find('trip-')) showTrip(t);
@@ -428,7 +453,7 @@ document.addEventListener('visibilitychange', () => { // reopened from the backg
   const t = trips.find(x => location.hash === '#trip-' + x.id);
   if (t) refresh(t); else if (!location.hash || location.hash === '#trips') checkAll();
 });
-addEventListener('storage', e => { if (e.key === 'wa.trips') { trips = store.get('wa.trips', []); if (!/^#(new|edit-|settings)/.test(location.hash)) show(); } });
+addEventListener('storage', e => { if (e.key === 'wa.trips') { trips = store.get('wa.trips', []); if (!/^#(new|edit-|settings|open|share-)/.test(location.hash)) show(); } });
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 show();

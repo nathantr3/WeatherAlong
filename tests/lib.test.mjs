@@ -34,3 +34,10 @@ test('free search labels', () => {
   assert.equal(Free.label({ housenumber: '12', street: 'Main Street', city: 'Waukesha', state: 'Wisconsin', countrycode: 'US', type: 'house' }), '12 Main Street, Waukesha, WI');
   assert.equal(Free.label({ name: 'Segovia', state: 'Castile and León', country: 'Spain', countrycode: 'ES' }), 'Segovia, Castile and León, Spain');
 });
+test('share link: round trip, and only well formed plans', () => {
+  const t = { id: 'abc123def', name: 'Café run', legs: [{ from: 'Omaha, NE', fromPos: { lat: 41.26, lng: -95.94 }, to: 'Waukesha, WI, USA', toId: 'PID', depart: '2027-01-03T09:00', stops: 30, vias: [{ text: 'Des Moines, IA' }], snaps: [1], route: {} }] };
+  const code = L.shareCode(t), r = L.readShare(code);
+  assert.match(code, /^[\w-]+$/); assert.equal(L.shareCode(r), code); assert.equal(r.name, 'Café run'); assert.equal(r.legs[0].fromPos.lat, 41.26); assert.equal(r.legs[0].toId, 'PID'); assert.equal(r.legs[0].snaps, undefined);
+  for (const bad of ['', 'abc', code.slice(5), L.shareCode({ ...t, id: '"><x' }), L.shareCode({ ...t, legs: [{ ...t.legs[0], depart: 'x' }] })]) assert.equal(L.readShare(bad), null);
+});
+test('Nominatim address in our words', () => assert.equal(Free.label(Free.fromNominatim({ name: '', address: { house_number: '1504', road: 'Harney Street', city: 'Omaha', state: 'Nebraska', country_code: 'us' } })), '1504 Harney Street, Omaha, NE'));

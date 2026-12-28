@@ -3,9 +3,10 @@
 Map a drive and see the forecast for each stretch at the hour you'll be there. Save trips and watch how the forecast changes as the day gets closer.
 
 - Plain HTML, CSS and JavaScript. No build step, no server.
-- Works with no key or account: map by [OpenFreeMap](https://openfreemap.org/), routes by [OSRM at FOSSGIS](https://routing.openstreetmap.de/about.html), address search by [Photon](https://photon.komoot.io/), data by OpenStreetMap contributors. These are shared public servers for light, personal use.
+- Works with no key or account: map by [OpenFreeMap](https://openfreemap.org/), routes by [OSRM at FOSSGIS](https://routing.openstreetmap.de/about.html), address search by [Photon](https://photon.komoot.io/) with [Nominatim](https://nominatim.org/) as backup, data by OpenStreetMap contributors. These are shared public servers for light, personal use.
 - Optional: save your own Google Maps key in the app to use Google's map, routes and address search instead.
 - Weather: [Open-Meteo](https://open-meteo.com/) (free for non-commercial use, 16 days ahead).
+- **Share trip** makes a link with the plan inside it. Opening it saves the trip in the friend's browser. No server is involved.
 - Trips are saved in your browser. Use **Settings > Export trips** to back them up.
 
 ## Run it

@@ -168,3 +168,23 @@ export function widgetCode(legs) { // legs: [{unix, pts}], in order. The first 5
   });
   return s + ABC[[...s].reduce((a, c) => (a * 7 + ABC.indexOf(c)) % 61, 0)];
 }
+
+// SHARE LINK. Only the plan goes in: names, places, times. It sits after the # of the link, which browsers do not send to any server.
+// [version, id, name, [[from, to, depart, stops, [via...]], ...]], each place as [text] or [text, lat, lng] or [text, Google place id]
+const placeOut = (text, id, pos) => pos ? [text, pos.lat, pos.lng] : id ? [text, id] : [text];
+export function shareCode(t) {
+  const data = [1, t.id, t.name, t.legs.map(l => [placeOut(l.from, l.fromId, l.fromPos), placeOut(l.to, l.toId, l.toPos), l.depart, l.stops || 0, (l.vias || []).map(v => placeOut(v.text, v.id, v.pos))])];
+  return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(data)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+// A link comes from someone else: keep only what is well formed. null = not a trip
+export function readShare(code) {
+  try {
+    const [v, id, name, legs] = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(code.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))));
+    if (v !== 1 || !/^[a-z0-9]{6,24}$/.test(id) || !Array.isArray(legs)) return null;
+    const text = (x, n = 200) => typeof x === 'string' ? x.trim().slice(0, n) : '';
+    const place = p => { const o = { text: text(p?.[0]) }; if (Number.isFinite(p?.[1]) && Number.isFinite(p?.[2]) && Math.abs(p[1]) <= 90 && Math.abs(p[2]) <= 180) o.pos = { lat: p[1], lng: p[2] }; else if (typeof p?.[1] === 'string') o.id = text(p[1], 300); return o; };
+    const good = legs.slice(0, 14).map((l, i) => { const a = place(l[0]), b = place(l[1]); return { id: id + i, from: a.text, fromId: a.id, fromPos: a.pos, to: b.text, toId: b.id, toPos: b.pos, depart: l[2], stops: Math.min(600, Math.max(0, Math.round(+l[3] || 0))), vias: (Array.isArray(l[4]) ? l[4] : []).slice(0, 5).map(place).filter(v => v.text) }; })
+      .filter(l => l.from && l.to && typeof l.depart === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(l.depart) && !isNaN(Date.parse(l.depart)));
+    return good.length ? { id, name: text(name, 60) || good[0].to.split(',')[0], legs: good } : null;
+  } catch { return null; }
+}

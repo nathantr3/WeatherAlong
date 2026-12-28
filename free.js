@@ -1,6 +1,7 @@
 // The free services, used when no Google key is saved. No account or key needed, all built on OpenStreetMap.
 //   Map: OpenFreeMap, drawn by MapLibre. Routes: OSRM, run by FOSSGIS. Places: Photon, run by komoot.
-// They are shared public servers: at most 1 route a second, places asked for one after another, names looked up once per route.
+//   When Photon is down: suggestions from Open-Meteo's city search, addresses and town names from Nominatim (which forbids search as you type).
+// They are shared public servers: at most 1 route and 1 Nominatim lookup a second, places asked for one after another, names looked up once per route.
 const STATES = Object.fromEntries('Alabama AL|Alaska AK|Arizona AZ|Arkansas AR|California CA|Colorado CO|Connecticut CT|Delaware DE|District of Columbia DC|Florida FL|Georgia GA|Hawaii HI|Idaho ID|Illinois IL|Indiana IN|Iowa IA|Kansas KS|Kentucky KY|Louisiana LA|Maine ME|Maryland MD|Massachusetts MA|Michigan MI|Minnesota MN|Mississippi MS|Missouri MO|Montana MT|Nebraska NE|Nevada NV|New Hampshire NH|New Jersey NJ|New Mexico NM|New York NY|North Carolina NC|North Dakota ND|Ohio OH|Oklahoma OK|Oregon OR|Pennsylvania PA|Rhode Island RI|South Carolina SC|South Dakota SD|Tennessee TN|Texas TX|Utah UT|Vermont VT|Virginia VA|Washington WA|West Virginia WV|Wisconsin WI|Wyoming WY'.split('|').map(s => [s.slice(0, -3), s.slice(-2)]));
 const LIBRARY = 'https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.0/dist/maplibre-gl';
 
@@ -12,32 +13,52 @@ export function label(p) {
 }
 
 async function get(url, who) {
-  let r; try { r = await fetch(url); } catch { throw new Error(`Could not reach the free ${who} service. Check your connection, or try again in a few minutes.`); }
+  let r; try { r = await fetch(url, { signal: AbortSignal.timeout?.(12000) }); } catch { throw new Error(`Could not reach the free ${who} service. Check your connection, or try again in a few minutes.`); }
   const j = await r.json().catch(() => null);
   if (r.status === 429) throw new Error(`The free ${who} service is busy. Try again in a few minutes.`);
   if (!j || r.status >= 500) throw new Error(`The free ${who} service is having trouble (${r.status}). Try again later.`);
   return j;
 }
 
-// near: {lat, lng}, to prefer places close to it
-export async function search(text, near, limit = 5) {
-  const j = await get('https://photon.komoot.io/api/?' + new URLSearchParams({ q: text, limit, lang: 'en', ...(near && { lat: near.lat, lon: near.lng }) }), 'address search');
-  const seen = new Set();
-  return (j.features || []).map(f => ({ text: label(f.properties || {}), pos: { lat: +f.geometry.coordinates[1].toFixed(5), lng: +f.geometry.coordinates[0].toFixed(5) } })).filter(x => x.text && !seen.has(x.text) && seen.add(x.text));
+const wait = ms => new Promise(r => setTimeout(r, ms));
+// One at a time, with a pause after each
+const queue = pause => { let last = Promise.resolve(); return job => { const mine = last.then(job); last = mine.catch(() => {}).then(() => wait(pause)); return mine; }; };
+const routes = queue(1100), nominatim = queue(1100);
+
+let photonDown = 0; // after a failure, go straight to the backup for 5 minutes
+async function photon(path, query, backup) {
+  if (Date.now() - photonDown > 3e5) try { return await get(`https://photon.komoot.io/${path}?` + new URLSearchParams(query), 'address search'); } catch { photonDown = Date.now(); }
+  return backup();
 }
+const spot = (lat, lng) => ({ lat: +(+lat).toFixed(5), lng: +(+lng).toFixed(5) });
+const askNominatim = (path, query) => nominatim(() => get(`https://nominatim.openstreetmap.org/${path}?` + new URLSearchParams({ format: 'jsonv2', addressdetails: 1, 'accept-language': 'en', ...query }), 'address search'));
+// Nominatim's address in Photon's words
+export const fromNominatim = x => { const a = x.address || {}, city = a.city || a.town || a.village || a.hamlet; return { name: x.name && x.name !== a.road ? x.name : '', housenumber: a.house_number, street: a.road, city: city || a.county, state: a.state, country: a.country, countrycode: a.country_code?.toUpperCase() }; };
+
+const unique = list => { const seen = new Set(); return list.filter(x => x.text && !seen.has(x.text) && seen.add(x.text)); };
+const fromPhoton = j => unique((j.features || []).map(f => ({ text: label(f.properties || {}), pos: spot(f.geometry.coordinates[1], f.geometry.coordinates[0]) })));
+const ask = (text, near, limit) => ({ q: text, limit, lang: 'en', ...(near && { lat: near.lat, lon: near.lng }) });
+
+// Suggestions while typing. near: {lat, lng}, to prefer places close to it
+export const suggest = (text, near) => photon('api/', ask(text, near, 5), async () => {
+  const j = await get('https://geocoding-api.open-meteo.com/v1/search?' + new URLSearchParams({ name: text.split(',')[0], count: 5, language: 'en' }), 'address search');
+  return { cities: unique((j.results || []).map(c => ({ text: label({ name: c.name, state: c.admin1, country: c.country, countrycode: c.country_code }), pos: spot(c.latitude, c.longitude) }))) };
+}).then(j => j.cities || fromPhoton(j));
+
+// The best match for a whole address
+export const find = (text, near) => photon('api/', ask(text, near, 1), async () => ({ hits: (await askNominatim('search', { q: text, limit: 1 })).map(x => ({ text: label(fromNominatim(x)), pos: spot(x.lat, x.lon) })) }))
+  .then(j => (j.hits || fromPhoton(j))[0]);
 
 export async function townAt(p) {
-  const j = await get('https://photon.komoot.io/reverse?' + new URLSearchParams({ lat: p.lat, lon: p.lng, limit: 1, layer: 'city', radius: 40, lang: 'en' }), 'place name'), q = j.features?.[0]?.properties;
+  const j = await photon('reverse', { lat: p.lat, lon: p.lng, limit: 1, layer: 'city', radius: 40, lang: 'en' }, async () => ({ town: fromNominatim(await askNominatim('reverse', { lat: p.lat, lon: p.lng, zoom: 10 })) }));
+  const q = j.town ? { ...j.town, name: j.town.city } : j.features?.[0]?.properties;
   return q && [q.name, q.countrycode === 'US' ? STATES[q.state] : q.state].filter(Boolean).join(', ');
 }
 
-let gate = Promise.resolve();
-const wait = ms => new Promise(r => setTimeout(r, ms));
 // stops: [{lat, lng}] from start to end, by way of the ones between
 export function route(stops) {
   const go = () => get(`https://routing.openstreetmap.de/routed-car/route/v1/driving/${stops.map(p => p.lng + ',' + p.lat).join(';')}?overview=simplified&geometries=polyline&steps=true`, 'route');
-  const mine = gate.then(go); gate = mine.catch(() => {}).then(() => wait(1100));
-  return mine.then(j => {
+  return routes(go).then(j => {
     const r = j.code === 'Ok' && j.routes?.[0]; if (!r) return null;
     return { dist: r.distance, dur: r.duration, poly: r.geometry, steps: r.legs.flatMap(l => l.steps || []).map(s => ({ dist: s.distance, dur: s.duration })) };
   });
