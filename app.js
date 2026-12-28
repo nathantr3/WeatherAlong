@@ -1,0 +1,363 @@
+import * as L from './lib.js';
+
+/* ---------- storage: this browser only. The Google key is never in the code or in backups. ---------- */
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { toast('Could not save: this browser is blocking storage or it is full.'); return false; } },
+};
+let trips = store.get('wa.trips', []);
+const save = () => store.set('wa.trips', trips);
+const key = () => store.get('wa.key', '');
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+/* ---------- small helpers ---------- */
+const $ = (s, r = document) => r.querySelector(s), view = $('#view');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let toastT; function toast(m) { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 6000); }
+const short = a => String(a).split(',')[0].trim();
+const miles = m => Math.round(m / 1609.34) + ' mi';
+const span = s => { const m = Math.round(s / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60 ? m % 60 + ' min' : ''); };
+const localYmd = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const dayName = ymd => new Date(ymd + 'T12:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+const clock = wall => new Date(wall).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+const at = (unix, tz, o) => new Date(unix * 1000).toLocaleString('en-US', { timeZone: tz, ...o });
+const legEnd = l => Date.parse(l.depart) / 1000 + (l.route ? l.route.pts.at(-1).off : 6 * L.HOUR);
+const over = l => legEnd(l) + 6 * L.HOUR < Date.now() / 1000;
+const lastSnap = l => l.snaps?.at(-1);
+const olderSnap = l => { const s = lastSnap(l); return s && l.snaps.findLast(x => x.day < s.day); };
+const LEVEL = ['No trouble expected', 'Take care', 'Rough'];
+
+const S = 'fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
+const CLOUD = y => `<path d="M7 ${y}a4 4 0 0 1 .5-8 5.5 5.5 0 0 1 10.4 1.4A3.4 3.4 0 0 1 17.5 ${y}z" fill="#8d9a9f"/>`;
+const drops = (c, d) => `<path d="${d}" stroke="${c}" ${S}/>`;
+const ICONS = {
+  sun: `<circle cx="12" cy="12" r="5" fill="#f5b400"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19" stroke="#f5b400" ${S}/>`,
+  moon: `<path d="M19 14.5A8 8 0 0 1 9.5 5a8 8 0 1 0 9.500 9.500z" fill="#7d8fd6"/>`,
+  cloud: CLOUD(18), partly: `<circle cx="16" cy="8" r="4.500" fill="#f5b400"/>` + CLOUD(19), partlynight: `<circle cx="16" cy="8" r="4.500" fill="#7d8fd6"/>` + CLOUD(19),
+  rain: CLOUD(14) + drops('#1f7fc4', 'M8 17l-1 4M12.500 17l-1 4M17 17l-1 4'),
+  snow: CLOUD(14) + drops('#4aa8dc', 'M8 17.500v0M12 17.500v0M16 17.500v0M10 21v0M14 21v0').replace('stroke-width="2"', 'stroke-width="3"'),
+  ice: CLOUD(14) + drops('#b03fc0', 'M8 17v4M12 17v4M16 17v4'),
+  storm: CLOUD(14) + `<path d="M13 13l-4 5h3l-1 4 4-5h-3z" fill="#f5b400"/>`,
+  fog: CLOUD(13) + drops('#8d9a9f', 'M5 17h14M7 21h10'),
+};
+const icon = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>`;
+
+/* ---------- Google: route, place names, suggestions ---------- */
+async function google(url, mask, body) {
+  if (!key()) throw new Error('Add your Google Maps key in Settings first.');
+  let r;
+  try {
+    r = await fetch(url, { method: body ? 'POST' : 'GET', headers: { 'X-Goog-Api-Key': key(), 'X-Goog-FieldMask': mask, ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) });
+  } catch { throw new Error('Could not reach Google. Check your connection.'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = new Error(r.status === 429 ? 'Your Google key has hit its limit for now. Try again tomorrow.' : `Google refused the request (${r.status}): ${j.error?.message || 'no reason given'}`);
+    e.status = r.status; throw e;
+  }
+  return j;
+}
+
+async function findRoute(leg) {
+  const place = (text, id) => id ? { placeId: id } : { address: text };
+  const j = await google('https://routes.googleapis.com/directions/v2:computeRoutes',
+    'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline,routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration',
+    { origin: place(leg.from, leg.fromId), destination: place(leg.to, leg.toId), travelMode: 'DRIVE', routingPreference: 'TRAFFIC_UNAWARE' });
+  const r = j.routes?.[0];
+  if (!r?.polyline?.encodedPolyline) throw new Error(`No driving route found from ${short(leg.from)} to ${short(leg.to)}. Check both addresses.`);
+  const sec = s => parseFloat(s) || 0, dist = r.distanceMeters || 0, dur = sec(r.duration);
+  const steps = (r.legs || []).flatMap(l => l.steps || []).map(s => ({ dist: s.distanceMeters || 0, dur: sec(s.staticDuration) }));
+  return { at: Date.now(), dist, dur, poly: r.polyline.encodedPolyline, pts: L.samplePoints(L.decodePolyline(r.polyline.encodedPolyline), steps, dist, dur, leg.stops || 0) };
+}
+
+async function townAt(p) {
+  const pick = (parts, t, f) => parts.find(c => c.types?.includes(t))?.[f];
+  const name = (results, long, sh) => {
+    for (const t of ['locality', 'postal_town', 'administrative_area_level_3', 'administrative_area_level_2'])
+      for (const x of results) { const parts = x.addressComponents || x.address_components || [], town = pick(parts, t, long); if (town) return [town, pick(parts, 'administrative_area_level_1', sh)].filter(Boolean).join(', '); }
+  };
+  try {
+    return name((await google(`https://geocode.googleapis.com/v4/geocode/location/${p.lat},${p.lng}`, 'results.addressComponents')).results || [], 'longText', 'shortText');
+  } catch {
+    try { const { Geocoder } = await (await maps()).importLibrary('geocoding'); return name((await new Geocoder().geocode({ location: { lat: p.lat, lng: p.lng } })).results, 'long_name', 'short_name'); } catch { return; }
+  }
+}
+// Names are a nicety: without them a row says how far along you are.
+async function nameTowns(leg) {
+  const r = leg.route; if (!r || r.named) return;
+  await Promise.all(r.pts.slice(1, -1).map(async p => { const n = await townAt(p); if (n) p.name = n; }));
+  r.named = true;
+}
+
+let mapsReady;
+function maps() {
+  return mapsReady ??= new Promise((ok, no) => {
+    if (!key()) return no(new Error('Add your Google Maps key in Settings to see the map.'));
+    window.gm_authFailure = () => { mapProblem = 'Google did not accept this key for maps. Check it in Settings.'; const m = $('#map'); if (m) m.innerHTML = `<p class="err">${mapProblem}</p>`; };
+    window.waMaps = () => ok(google_());
+    const s = document.createElement('script');
+    s.src = 'https://maps.googleapis.com/maps/api/js?' + new URLSearchParams({ key: key(), v: 'weekly', loading: 'async', callback: 'waMaps' });
+    s.onerror = () => { mapsReady = null; no(new Error('Could not load Google Maps. Check your connection.')); };
+    document.head.append(s);
+  });
+}
+const google_ = () => window.google.maps;
+let mapProblem = '';
+
+let suggestOff = false;
+function suggest(input, onPick) {
+  const box = document.createElement('ul'); box.hidden = true; input.after(box);
+  let timer, token, turn = 0;
+  const close = () => { box.hidden = true; box.replaceChildren(); };
+  input.addEventListener('input', () => {
+    onPick(''); clearTimeout(timer); const my = ++turn;
+    if (suggestOff || !key() || input.value.trim().length < 3) return close();
+    timer = setTimeout(async () => {
+      try {
+        const P = await (await maps()).importLibrary('places');
+        token ??= new P.AutocompleteSessionToken();
+        const { suggestions } = await P.AutocompleteSuggestion.fetchAutocompleteSuggestions({ input: input.value, sessionToken: token });
+        if (my !== turn) return;
+        const list = suggestions.map(s => s.placePrediction).filter(Boolean).slice(0, 5);
+        box.replaceChildren(...list.map(p => {
+          const li = document.createElement('li'), b = document.createElement('button');
+          b.type = 'button'; b.textContent = p.text.toString();
+          b.addEventListener('click', () => { input.value = p.text.toString(); onPick(p.placeId); token = null; turn++; close(); });
+          li.append(b); return li;
+        }));
+        box.hidden = !list.length;
+      } catch { suggestOff = true; close(); } // typing a full address still works
+    }, 300);
+  });
+  input.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  input.parentElement.addEventListener('focusout', e => { if (!input.parentElement.contains(e.relatedTarget)) setTimeout(close, 250); });
+}
+
+/* ---------- checking a trip ---------- */
+async function checkLeg(leg) {
+  if (over(leg)) return;
+  if (!leg.route || Date.now() - leg.route.at > 28 * 864e5) { // refresh Google's route data monthly
+    const fresh = await findRoute(leg);
+    if (fresh.pts.length !== leg.route?.pts.length) leg.snaps = [];
+    leg.route = fresh;
+  }
+  const naming = nameTowns(leg);
+  const url = L.weatherUrl(leg.route.pts, leg.depart);
+  leg.checked = Date.now();
+  if (url) {
+    let r; try { r = await fetch(url); } catch { throw new Error('Could not reach the forecast service. Showing the last saved forecast.'); }
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j) throw new Error(r.status === 429 ? 'The free forecast service is over its limit. Try again later.' : `Forecast failed: ${j?.reason || r.status}`);
+    const { depart, zones, w } = L.readWeather(j, leg.route.pts, leg.depart);
+    leg.unix = depart; leg.zones = zones;
+    if (w.some(Boolean)) {
+      const day = localYmd(); // one snapshot a day: a later check the same day replaces it
+      leg.snaps = [...(leg.snaps || []).filter(s => s.day !== day), { day, at: Date.now(), w }].slice(-21);
+    }
+  }
+  await naming;
+}
+const running = new Map();
+function checkTrip(trip, force) {
+  if (running.has(trip.id)) return running.get(trip.id);
+  const due = trip.legs.filter(l => !over(l) && (force || !l.checked || Date.now() - l.checked > 36e5));
+  if (!due.length || !key()) return Promise.resolve();
+  const p = (async () => {
+    trip.error = '';
+    for (const l of due) try { await checkLeg(l); } catch (e) { l.checked = 0; trip.error = e.message; }
+    if (trips.includes(trip)) save();
+  })().finally(() => running.delete(trip.id));
+  running.set(trip.id, p); return p;
+}
+
+/* ---------- pages ---------- */
+function legVerdict(l) {
+  if (over(l)) return { level: -1, text: 'This drive is over' };
+  const s = lastSnap(l);
+  if (!s) return l.depart.slice(0, 10) > L.lastForecastDay() ? { level: -1, text: `Too early: first forecast ${dayName(L.addDays(l.depart.slice(0, 10), 1 - L.FORECAST_DAYS))}` } : { level: -1, text: 'Not checked yet' };
+  const b = L.worst(s.w), p = l.route.pts[b.i];
+  const where = b.i === 0 ? 'at the start' : b.i === l.route.pts.length - 1 ? 'on arrival' : `near ${p.name || miles(p.dist)}`;
+  const gaps = s.w.some(x => !x) ? ' (end of the drive is past the forecast range)' : '';
+  return { level: b.level, text: (b.level ? `${LEVEL[b.level]}: ${b.why} ${where}` : LEVEL[0]) + gaps };
+}
+const dot = l => `<span class="dot ${l >= 0 ? 'l' + l : ''}"></span>`;
+const tripStart = t => t.legs.map(l => l.depart).sort()[0];
+const tripOver = t => t.legs.every(over);
+
+function showTrips() {
+  const sorted = [...trips].sort((a, b) => tripOver(a) - tripOver(b) || (tripStart(a) < tripStart(b) ? -1 : 1));
+  const card = t => {
+    const start = tripStart(t).slice(0, 10), days = Math.round((Date.parse(start) - Date.parse(localYmd())) / 864e5);
+    const vs = t.legs.filter(l => !over(l)).map(legVerdict), v = vs.reduce((a, b) => b.level > a.level ? b : a, vs[0] || { level: -1, text: 'Trip over' });
+    const moves = t.legs.filter(l => !over(l) && olderSnap(l)).map(l => L.trend(lastSnap(l).w, olderSnap(l).w));
+    const tr = moves.some(x => x > 0) ? 'Worse than the last check' : moves.some(x => x < 0) ? 'Better than the last check' : '';
+    const count = tripOver(t) ? '<span class="count">Done</span>' : days > 0 ? `<span class="count">${days}<small>day${days > 1 ? 's' : ''}</small></span>` : `<span class="count"><small>${days === 0 ? 'Today' : 'On trip'}</small></span>`;
+    return `<a class="card" href="#trip-${esc(t.id)}">${count}<b>${esc(t.name)}</b><span class="soft small">${dayName(start)}${t.legs.length > 1 ? `, ${t.legs.length} drives` : ''}${tr ? `. ${tr}` : ''}</span><span class="state small">${dot(v.level)}<span>${esc(v.text)}</span></span></a>`;
+  };
+  view.innerHTML = `<h1>Your trips</h1>${sorted.length ? sorted.map(card).join('') : '<p class="empty">Plan a drive to see the forecast for each stretch at the hour you\'ll be there. Saved trips are checked again each time you open the app.</p>'}<div class="row"><a class="btn main" href="#new">Plan a trip</a></div>`;
+}
+
+function showTrip(t) {
+  view.innerHTML = `<div class="split"><div id="map"><p class="soft">Loading map</p></div><div><h1>${esc(t.name)}</h1><p id="status" class="soft small"></p><div id="legs"></div><div class="row"><button id="again" class="main">Check forecast now</button><a class="btn" href="#edit-${esc(t.id)}">Edit trip</a><button id="del" class="danger">Delete</button></div><p class="soft small">Drive times are without traffic. Forecasts more than a week out often change. Check road conditions before you leave.</p></div></div>`;
+  fillTrip(t); drawMap(t);
+  $('#again').onclick = () => refresh(t, true);
+  $('#del').onclick = e => {
+    if (e.target.dataset.sure) { trips = trips.filter(x => x !== t); save(); location.hash = '#trips'; return; }
+    e.target.dataset.sure = 1; e.target.textContent = 'Tap again to delete';
+    setTimeout(() => { delete e.target.dataset.sure; e.target.textContent = 'Delete'; }, 4000);
+  };
+  refresh(t);
+}
+async function refresh(t, force) {
+  const p = checkTrip(t, force), here = () => location.hash === '#trip-' + t.id && $('#status');
+  if (running.has(t.id) && here()) { $('#status').textContent = 'Checking the route and forecast'; $('#again').disabled = true; }
+  await p;
+  if (here()) { $('#again').disabled = false; fillTrip(t); drawMap(t); }
+}
+
+function fillTrip(t) {
+  const checks = t.legs.map(l => l.checked).filter(Boolean);
+  $('#status').innerHTML = t.error ? `<span class="err">${esc(t.error)}</span>` : !key() ? '<a href="#settings">Add your Google Maps key</a> to load this trip.' : checks.length ? 'Checked ' + new Date(Math.max(...checks)).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+  $('#legs').innerHTML = t.legs.map((l, n) => {
+    const v = legVerdict(l), s = lastSnap(l), old = olderSnap(l), r = l.route;
+    const rows = r ? r.pts.map((p, i) => {
+      const w = s?.w[i], tz = l.zones?.[i], u = l.unix + p.off, prev = i && l.zones?.[i - 1] !== tz;
+      const when = tz ? `${at(u, tz, { hour: 'numeric', minute: '2-digit' })}<small>${at(u, tz, { weekday: 'short' })}${prev ? ' ' + at(u, tz, { timeZoneName: 'short' }).split(' ').pop() : ''}</small>` : `+${span(p.off)}`;
+      const where = i === 0 ? short(l.from) : i === r.pts.length - 1 ? short(l.to) : p.name || miles(p.dist) + ' along';
+      if (!w) return `<li><button data-leg="${n}" data-i="${i}"><span class="when">${when}</span><span></span><span class="where">${esc(where)}<span class="what">${s ? 'Past the forecast range' : 'No forecast yet'}</span></span><span></span></button></li>`;
+      const g = L.grade(w), k = L.kind(w), c = old ? L.change(w, old.w[i]) : '';
+      const bits = [L.WORDS[k] + (w.pop != null && (w.pop >= 10 || ['rain', 'snow', 'ice', 'storm'].includes(k)) ? ` ${w.pop}%` : ''), k === 'snow' && w.snow >= 0.05 && `${w.snow.toFixed(1)} in/h`, w.gust >= 25 && `gusts ${w.gust} mph`, w.vis != null && w.vis < 2 && `visibility ${w.vis.toFixed(1)} mi`].filter(Boolean).join(', ');
+      return `<li><button data-leg="${n}" data-i="${i}"><span class="when">${when}</span>${icon(k)}<span class="where">${g.level ? `<span class="dot lv l${g.level}" role="img" aria-label="${LEVEL[g.level]}"></span>` : ''}${esc(where)}<span class="what">${bits}</span>${c ? `<span class="chg">${esc(c)}</span>` : ''}</span><span class="temp">${w.t}°</span></button></li>`;
+    }).join('') : '';
+    const hist = l.snaps?.length > 1 ? `<h3 class="small">How this forecast has moved</h3><div class="hist">${l.snaps.map(x => { const b = L.worst(x.w); return `<div><b>${dot(b.level)}${dayName(x.day)}</b>${b.level ? esc(b.why) : 'no trouble'}</div>`; }).join('')}</div>` : '';
+    return `<section><h2>${esc(short(l.from))} to ${esc(short(l.to))}</h2><div class="leghead"><span>${dayName(l.depart.slice(0, 10))}, ${clock(l.depart)}</span>${r ? `<span>${miles(r.dist)}</span><span>${span(r.dur)}${l.stops ? ` + ${span(l.stops * 60)} of stops` : ''}</span>` : ''}</div><div class="verdict">${dot(v.level)}<span>${esc(v.text)}</span></div>${hist}<ul class="pts">${rows}</ul></section>`;
+  }).join('');
+  $('#legs').onclick = e => { const b = e.target.closest('button[data-i]'); if (b && map) { const p = t.legs[b.dataset.leg].route.pts[b.dataset.i]; map.panTo({ lat: p.lat, lng: p.lng }); if (map.getZoom() < 9) map.setZoom(9); if (innerWidth < 900) scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); } };
+}
+
+let map, drawTurn = 0;
+async function drawMap(t) {
+  const el = $('#map'), my = ++drawTurn;
+  const say = m => { map = null; el.innerHTML = `<p class="soft">${esc(m)}</p>`; };
+  const legs = t.legs.filter(l => l.route);
+  if (mapProblem) return say(mapProblem);
+  if (!key()) return say('Add your Google Maps key in Settings to see the map.');
+  if (!legs.length) return say(t.error ? 'The map shows once the route is found.' : 'Finding your route');
+  try {
+    const g = await maps(), [{ Map: GMap, Polyline }, { AdvancedMarkerElement }, { LatLngBounds }] = await Promise.all([g.importLibrary('maps'), g.importLibrary('marker'), g.importLibrary('core')]);
+    if (my !== drawTurn || !el.isConnected || mapProblem) return;
+    el.replaceChildren();
+    map = new GMap(el, { center: legs[0].route.pts[0], zoom: 6, mapId: 'DEMO_MAP_ID', colorScheme: 'FOLLOW_SYSTEM', streetViewControl: false, mapTypeControl: false, fullscreenControl: false, gestureHandling: 'cooperative' });
+    const box = new LatLngBounds(), colors = ['#1f7fc4', '#f5b400', '#d3222a'];
+    for (const l of legs) {
+      const path = L.decodePolyline(l.route.poly), s = lastSnap(l), pts = l.route.pts;
+      path.forEach(p => box.extend(p));
+      new Polyline({ map, path, strokeColor: '#16302a', strokeWeight: 9, strokeOpacity: .9 });
+      // Colour each part of the road by the nearest forecast point
+      let from = 0, j = 0; const near = path.map(p => { while (j < pts.length - 1 && L.metersBetween(p, pts[j + 1]) < L.metersBetween(p, pts[j])) j++; return j; });
+      for (let i = 1; i <= path.length; i++) if (i === path.length || near[i] !== near[from]) {
+        const w = s?.w[near[from]]; new Polyline({ map, path: path.slice(from, i + 1), strokeColor: w ? colors[L.grade(w).level] : '#9aa5a1', strokeWeight: 5, strokeOpacity: 1, zIndex: 2 }); from = i;
+      }
+      pts.forEach((p, i) => {
+        const w = s?.w[i], end = i === 0 || i === pts.length - 1; if (!w && !end) return;
+        const d = document.createElement('div'), lv = w ? L.grade(w).level : 0;
+        d.className = 'pin ' + (w ? 'p' + lv : 'pn'); d.innerHTML = w ? icon(L.kind(w)) + w.t + '°' : i ? 'End' : 'Start';
+        new AdvancedMarkerElement({ map, position: { lat: p.lat, lng: p.lng }, content: d, zIndex: lv * 10 + (end ? 5 : 0), title: p.name || (i ? short(l.to) : short(l.from)), collisionBehavior: end || lv ? 'REQUIRED' : 'OPTIONAL_AND_HIDES_LOWER_PRIORITY' });
+      });
+    }
+    map.fitBounds(box, 36);
+  } catch (e) { if (my === drawTurn && el.isConnected) say(e.message); }
+}
+
+function showEditor(t) {
+  const tomorrow = L.addDays(localYmd(), 1) + 'T08:00';
+  const draft = t ? structuredClone(t) : { id: uid(), name: '', legs: [{ id: uid(), from: '', to: '', depart: tomorrow, stops: 0 }] };
+  const read = () => { draft.name = $('#name').value; draft.legs.forEach((l, i) => { l.from = $('#from' + i).value.trim(); l.to = $('#to' + i).value.trim(); l.depart = $('#depart' + i).value; l.stops = Math.min(600, Math.max(0, Math.round(+$('#stops' + i).value || 0))); }); };
+  const paint = () => {
+    view.innerHTML = `<form class="trip"><h1>${t ? 'Edit trip' : 'Plan a trip'}</h1><label for="name">Trip name (optional)</label><input id="name" maxlength="60" autocomplete="off" value="${esc(draft.name)}">
+    ${draft.legs.map((l, i) => `<fieldset><legend>${draft.legs.length > 1 ? 'Drive ' + (i + 1) : 'The drive'}${draft.legs.length > 1 ? `<button type="button" class="danger" data-rm="${i}">Remove</button>` : ''}</legend>
+      <label for="from${i}">From</label><div class="ac"><input id="from${i}" required maxlength="200" autocomplete="off" placeholder="Address or city" value="${esc(l.from)}"></div>
+      <label for="to${i}">To</label><div class="ac"><input id="to${i}" required maxlength="200" autocomplete="off" placeholder="Address or city" value="${esc(l.to)}"></div>
+      <div class="two"><div><label for="depart${i}">Leave at (local time there)</label><input id="depart${i}" type="datetime-local" required value="${esc(l.depart)}"></div><div><label for="stops${i}">Stops (minutes)</label><input id="stops${i}" type="number" inputmode="numeric" min="0" max="600" value="${l.stops || 0}"></div></div></fieldset>`).join('')}
+    <div class="row"><button type="button" id="add">Add another day</button></div><div class="row"><button class="main">Save and check weather</button><a class="btn" href="${t ? '#trip-' + esc(t.id) : '#trips'}">Cancel</a></div></form>`;
+    draft.legs.forEach((l, i) => { suggest($('#from' + i), id => l.fromId = id); suggest($('#to' + i), id => l.toId = id); });
+    $('#add').onclick = () => { read(); const p = draft.legs.at(-1), d = p.depart || tomorrow; draft.legs.push({ id: uid(), from: p.to, fromId: p.toId, to: '', depart: L.addDays(d.slice(0, 10), 1) + d.slice(10), stops: 0 }); paint(); $('#to' + (draft.legs.length - 1)).focus(); };
+    view.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { read(); draft.legs.splice(b.dataset.rm, 1); paint(); });
+    $('form').onsubmit = e => {
+      e.preventDefault(); read();
+      draft.legs.sort((a, b) => a.depart < b.depart ? -1 : 1);
+      for (const l of draft.legs) { // a changed drive starts its forecast history again
+        const o = t?.legs.find(x => x.id === l.id), moved = !o || o.from !== l.from || o.to !== l.to || o.stops !== l.stops;
+        if (moved) l.route = null;
+        if (moved || o.depart !== l.depart) { l.snaps = []; l.checked = 0; l.unix = l.zones = null; }
+      }
+      draft.name = draft.name.trim() || (draft.legs.length > 1 ? `${short(draft.legs[0].from)} to ${short(draft.legs.at(-1).to)}` : short(draft.legs[0].to));
+      if (t) trips = trips.map(x => x === t ? draft : x); else trips.push(draft);
+      if (save()) location.hash = '#trip-' + draft.id;
+    };
+  };
+  paint();
+}
+
+function showSettings() {
+  const has = !!key();
+  view.innerHTML = `<div class="setup"><h1>Settings</h1><h2>Google Maps key</h2><p>${has ? 'A key is saved on this device.' : 'The app needs a Google Maps key for routes and the map. Paste yours here once.'} It stays in this browser and is sent only to Google.</p>
+  <form id="kf"><label for="gkey">${has ? 'Replace it with' : 'Key'}</label><input id="gkey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required><div class="row"><button class="main">Save key</button>${has ? '<button type="button" id="rm" class="danger">Remove key</button>' : ''}</div></form>
+  <h2>Get your own key</h2><ol><li>Open <a href="https://console.cloud.google.com/google/maps-apis/credentials" target="_blank" rel="noopener">Google Maps credentials</a>, make a project and turn on billing.</li><li>Turn on these APIs: Maps JavaScript, Places (New), Routes and Geocoding.</li><li>Create an API key and open it.</li><li>Under Application restrictions choose Websites and add <b>${esc(location.origin)}/*</b></li><li>Under API restrictions, allow only those four.</li><li>Paste the key above.</li></ol>
+  <h2>Back up your trips</h2><p>Trips live only in this browser. A backup holds your trips and their forecast history, never your key.</p><div class="row"><button id="out">Export trips</button><button id="in">Import trips</button><input id="file" type="file" accept=".json,application/json" hidden></div>
+  <h2>What the colors mean</h2><ul class="plain" style="list-style:none;padding:0"><li class="state">${dot(0)}<span>No trouble expected.</span></li><li class="state">${dot(1)}<span>Take care: snow, fog, steady rain, rain near freezing, or gusts of 38 mph or more.</span></li><li class="state">${dot(2)}<span>Rough: likely freezing rain or thunderstorms, heavy snow or rain, gusts of 50 mph or more, or visibility under a quarter mile.</span></li></ul>
+  <p class="soft small">These are this app's own rules of thumb, not official warnings. Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a>.</p></div>`;
+  $('#kf').onsubmit = e => { e.preventDefault(); if (store.set('wa.key', $('#gkey').value.trim())) { trips.forEach(t => t.error = ''); location.hash = '#trips'; location.reload(); } };
+  if (has) $('#rm').onclick = () => { localStorage.removeItem('wa.key'); location.reload(); };
+  $('#out').onclick = async () => {
+    const f = new File([JSON.stringify({ app: 'WeatherAlong', v: 1, trips }, null, 1)], `weatheralong-${localYmd()}.json`, { type: 'application/json' });
+    if (navigator.canShare?.({ files: [f] })) try { return await navigator.share({ files: [f] }); } catch (e) { if (e.name === 'AbortError') return; }
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(f), download: f.name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4);
+  };
+  $('#in').onclick = () => $('#file').click();
+  $('#file').onchange = async e => {
+    try {
+      const j = JSON.parse(await e.target.files[0].text()), str = x => String(x ?? '').slice(0, 200);
+      if (j.app !== 'WeatherAlong' || !Array.isArray(j.trips)) throw 0;
+      // Take only the plan itself from a file, then look everything up fresh, unless the saved results are well formed
+      const good = j.trips.map(t => ({ id: /^[a-z0-9]+$/.test(t.id) ? t.id : uid(), name: str(t.name), legs: t.legs.filter(l => /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(l.depart)).map(l => ({ id: str(l.id), from: str(l.from), fromId: str(l.fromId), to: str(l.to), toId: str(l.toId), depart: l.depart, stops: +l.stops || 0, ...history(l) })) })).filter(t => t.legs.length);
+      const ids = new Set(good.map(t => t.id)); trips = [...trips.filter(t => !ids.has(t.id)), ...good];
+      if (save()) { toast(`Imported ${good.length} trip${good.length === 1 ? '' : 's'}.`); location.hash = '#trips'; }
+    } catch { toast('That file is not a WeatherAlong backup.'); }
+  };
+}
+function history(l) {
+  const n = x => typeof x === 'number' && isFinite(x), r = l.route;
+  if (!r || typeof r.poly !== 'string' || !Array.isArray(r.pts) || r.pts.length < 2 || ![r.at, r.dist, r.dur].every(n) || !r.pts.every(p => [p.lat, p.lng, p.off, p.dist].every(n))) return {};
+  const okW = w => w === null || (w && [w.t, w.rain, w.snow, w.code].every(n) && [w.pop, w.gust, w.vis].every(x => x === null || n(x)));
+  const snaps = (Array.isArray(l.snaps) ? l.snaps : []).filter(s => /^\d{4}-\d\d-\d\d$/.test(s.day) && Array.isArray(s.w) && s.w.length === r.pts.length && s.w.every(okW) && s.w.some(Boolean)).slice(-21);
+  const zone = z => { try { new Intl.DateTimeFormat('en', { timeZone: z }); return typeof z === 'string'; } catch { return false; } };
+  const timed = n(l.unix) && Array.isArray(l.zones) && l.zones.length === r.pts.length && l.zones.every(zone);
+  return { route: r, snaps, ...(timed && { unix: l.unix, zones: l.zones }) };
+}
+
+/* ---------- navigation ---------- */
+function show() {
+  drawTurn++; map = null;
+  const h = location.hash.slice(1), find = p => h.startsWith(p) && trips.find(t => t.id === h.slice(p.length));
+  let t;
+  if (h === 'settings') showSettings();
+  else if (h === 'new') key() ? showEditor() : (toast('First add your Google Maps key.'), location.replace('#settings'));
+  else if (t = find('edit-')) showEditor(t);
+  else if (t = find('trip-')) showTrip(t);
+  else { showTrips(); checkAll(); }
+  scrollTo(0, 0);
+}
+async function checkAll() {
+  await Promise.all(trips.map(t => checkTrip(t)));
+  if (!location.hash || location.hash === '#trips') showTrips();
+}
+addEventListener('hashchange', show);
+document.addEventListener('visibilitychange', () => { // reopened from the background: check again if an hour old
+  if (document.hidden) return;
+  const t = trips.find(x => location.hash === '#trip-' + x.id);
+  if (t) refresh(t); else if (!location.hash || location.hash === '#trips') checkAll();
+});
+addEventListener('storage', e => { if (e.key === 'wa.trips') { trips = store.get('wa.trips', []); if (!/^#(new|edit-|settings)/.test(location.hash)) show(); } });
+navigator.storage?.persist?.().catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+show();

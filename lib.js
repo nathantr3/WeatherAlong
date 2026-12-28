@@ -1,0 +1,151 @@
+// Pure helpers: no DOM, no storage. Tested by tests/lib.test.mjs.
+export const HOUR = 3600, DAY = 86400, FORECAST_DAYS = 16;
+
+export function decodePolyline(s) {
+  const out = []; let i = 0, lat = 0, lng = 0;
+  const next = () => { let r = 0, shift = 0, b; do { b = s.charCodeAt(i++) - 63; r |= (b & 31) << shift; shift += 5; } while (b >= 32); return r & 1 ? ~(r >> 1) : r >> 1; };
+  while (i < s.length) { lat += next(); lng += next(); out.push({ lat: lat / 1e5, lng: lng / 1e5 }); }
+  return out;
+}
+
+export function metersBetween(a, b) {
+  const r = Math.PI / 180, dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+// Points along the drive, evenly spaced in time (about every 45 minutes).
+// steps: [{dist, dur}] so slow city streets and fast highways are timed properly.
+// stopMin (gas, food) is spread evenly over the drive.
+export function samplePoints(path, steps, dist, dur, stopMin = 0) {
+  const n = Math.min(14, Math.max(2, Math.round(dur / (45 * 60))));
+  const cum = [0];
+  for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + metersBetween(path[i - 1], path[i]));
+  const pathLen = cum.at(-1) || 1;
+  const valid = steps.filter(s => s.dist > 0 && s.dur > 0);
+  const use = valid.length ? valid : [{ dist, dur }];
+  const sumDist = use.reduce((t, s) => t + s.dist, 0), sumDur = use.reduce((t, s) => t + s.dur, 0);
+  const distAt = share => { // share of driving time -> share of distance
+    let left = share * sumDur, d = 0;
+    for (const s of use) { if (left <= s.dur) return (d + s.dist * left / s.dur) / sumDist; left -= s.dur; d += s.dist; }
+    return 1;
+  };
+  const pts = [];
+  for (let k = 0, j = 0; k <= n; k++) {
+    const share = k / n, dShare = distAt(share), target = dShare * pathLen;
+    while (j < cum.length - 2 && cum[j + 1] < target) j++;
+    const a = path[j], b = path[Math.min(j + 1, path.length - 1)], seg = (cum[j + 1] ?? cum[j]) - cum[j];
+    const f = seg > 0 ? Math.min(1, Math.max(0, (target - cum[j]) / seg)) : 0;
+    pts.push({
+      lat: +(a.lat + (b.lat - a.lat) * f).toFixed(4), lng: +(a.lng + (b.lng - a.lng) * f).toFixed(4),
+      off: Math.round(share * (dur + stopMin * 60)), dist: Math.round(dShare * dist),
+    });
+  }
+  return pts;
+}
+
+// "2027-01-05T08:00" on the clock in `tz` -> unix seconds
+export function wallToUnix(wall, tz) {
+  const want = Date.parse(wall + ':00Z');
+  const fmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
+  let t = want;
+  for (let i = 0; i < 3; i++) {
+    const p = Object.fromEntries(fmt.formatToParts(t).map(x => [x.type, +x.value]));
+    const diff = want - Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+    if (!diff) break;
+    t += diff;
+  }
+  return t / 1000;
+}
+
+export const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * DAY * 1000).toISOString().slice(0, 10);
+export const lastForecastDay = (now = Date.now()) => addDays(new Date(now).toISOString().slice(0, 10), FORECAST_DAYS - 1);
+
+const VARS = ['temperature_2m', 'precipitation_probability', 'precipitation', 'snowfall', 'weather_code', 'wind_gusts_10m', 'visibility', 'is_day'];
+
+// null when no part of the drive is inside the forecast range yet
+export function weatherUrl(pts, departWall, now = Date.now()) {
+  const day = departWall.slice(0, 10), last = lastForecastDay(now), today = new Date(now).toISOString().slice(0, 10);
+  if (day > last) return null;
+  let start = addDays(day, -1), end = addDays(day, Math.ceil(pts.at(-1).off / DAY) + 1);
+  if (start < addDays(today, -1)) start = addDays(today, -1);
+  if (end > last) end = last;
+  if (end < start) return null;
+  const q = new URLSearchParams({
+    latitude: pts.map(p => p.lat).join(), longitude: pts.map(p => p.lng).join(), hourly: VARS.join(),
+    temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', precipitation_unit: 'inch',
+    timeformat: 'unixtime', timezone: 'auto', start_date: start, end_date: end,
+  });
+  return 'https://api.open-meteo.com/v1/forecast?' + q;
+}
+
+// Weather at each point for the hour you pass it. null = beyond the forecast.
+export function readWeather(reply, pts, departWall) {
+  const list = Array.isArray(reply) ? reply : [reply];
+  if (list.length !== pts.length) throw new Error('The forecast service returned an unexpected reply.');
+  const depart = wallToUnix(departWall, list[0].timezone);
+  const w = pts.map((p, i) => {
+    const h = list[i].hourly, units = list[i].hourly_units || {}, t = depart + p.off;
+    // Go by the units the reply names: inches and miles from here on
+    const toInch = units.snowfall === 'cm' ? 1 / 2.54 : 1, toMile = units.visibility === 'ft' ? 1 / 5280 : 1 / 1609.34;
+    const k = h.time.findIndex(x => Math.abs(x - t) <= HOUR / 2);
+    if (k < 0 || h.temperature_2m[k] == null) return null;
+    const g = name => h[name]?.[k] ?? null;
+    return { t: Math.round(g('temperature_2m')), pop: g('precipitation_probability'), rain: g('precipitation') ?? 0, snow: (g('snowfall') ?? 0) * toInch, code: g('weather_code') ?? 3,
+      gust: g('wind_gusts_10m') == null ? null : Math.round(g('wind_gusts_10m')), vis: g('visibility') == null ? null : g('visibility') * toMile, day: g('is_day') !== 0 };
+  });
+  return { depart, zones: list.map(l => l.timezone), w };
+}
+
+const ICE = [56, 57, 66, 67], SNOW = [71, 73, 75, 77, 85, 86], STORM = [95, 96, 99], FOG = [45, 48];
+export function kind(w) {
+  const c = w.code;
+  if (ICE.includes(c)) return 'ice';
+  if (SNOW.includes(c)) return 'snow';
+  if (STORM.includes(c)) return 'storm';
+  if (FOG.includes(c)) return 'fog';
+  if (c >= 51) return 'rain';
+  if (c === 3) return 'cloud';
+  if (c === 2) return w.day ? 'partly' : 'partlynight';
+  return w.day ? 'sun' : 'moon';
+}
+export const WORDS = { ice: 'Freezing rain', snow: 'Snow', storm: 'Thunderstorms', fog: 'Fog', rain: 'Rain', cloud: 'Cloudy', partly: 'Partly cloudy', partlynight: 'Partly cloudy', sun: 'Clear', moon: 'Clear' };
+
+// 0 fine, 1 take care, 2 rough. why = the reason that set the level.
+// snow and rain are inches per hour, gust is mph, vis is miles.
+export function grade(w) {
+  const k = kind(w), r = [];
+  const wet = w.pop == null || w.pop >= 30;
+  if (k === 'ice') r.push([wet ? 2 : 1, 'freezing rain']);
+  if (k === 'snow') r.push([w.snow >= 0.3 && wet ? 2 : 1, w.snow >= 0.3 ? 'heavy snow' : 'snow']);
+  if (k === 'storm') r.push([wet ? 2 : 1, 'thunderstorms']);
+  if (k === 'fog') r.push([1, 'fog']);
+  if (k === 'rain') { if (w.rain >= 0.3) r.push([2, 'heavy rain']); else if (w.t <= 33) r.push([1, 'rain near freezing']); else if (wet && w.rain >= 0.05) r.push([1, 'rain']); }
+  if (w.gust >= 50) r.push([2, w.gust + ' mph gusts']); else if (w.gust >= 38) r.push([1, w.gust + ' mph gusts']);
+  const m = w.vis;
+  if (m != null && m < 0.25) r.push([2, 'very low visibility']); else if (m != null && m < 1 && !r.length) r.push([1, 'low visibility']);
+  r.sort((a, b) => b[0] - a[0]);
+  return r.length ? { level: r[0][0], why: r[0][1] } : { level: 0, why: '' };
+}
+export function worst(w) {
+  let best = null;
+  w.forEach((x, i) => { if (!x) return; const g = grade(x); if (!best || g.level > best.level) best = { ...g, i }; });
+  return best;
+}
+
+// What moved since an earlier check, in words. '' if nothing worth saying.
+export function change(now, old) {
+  if (!now) return '';
+  if (!old) return 'New: now in forecast range';
+  const a = kind(old), b = kind(now), out = [], hard = k => ['ice', 'snow', 'storm', 'fog', 'rain'].includes(k);
+  if (a !== b && (hard(a) || hard(b))) out.push(`was ${WORDS[a].toLowerCase()}`);
+  if (now.pop != null && old.pop != null && Math.abs(now.pop - old.pop) >= 15) out.push(`chance was ${old.pop}%`);
+  if (Math.abs(now.t - old.t) >= 6) out.push(`was ${old.t}°`);
+  if (now.gust != null && old.gust != null && Math.abs(now.gust - old.gust) >= 12) out.push(`gusts were ${old.gust}`);
+  return out.join(', ');
+}
+export function trend(w, old) { // 1 worse, -1 better, 0 same
+  const sum = l => l.reduce((t, x) => t + (x ? grade(x).level : 0), 0);
+  const both = w.map((x, i) => x && old[i] ? i : -1).filter(i => i >= 0);
+  return Math.sign(sum(both.map(i => w[i])) - sum(both.map(i => old[i])));
+}
