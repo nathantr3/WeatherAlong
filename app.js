@@ -40,6 +40,7 @@ const ICONS = {
   snow: CLOUD(14) + drops('#4aa8dc', 'M8 17.500v0M12 17.500v0M16 17.500v0M10 21v0M14 21v0').replace('stroke-width="2"', 'stroke-width="3"'),
   ice: CLOUD(14) + drops('#b03fc0', 'M8 17v4M12 17v4M16 17v4'),
   storm: CLOUD(14) + `<path d="M13 13l-4 5h3l-1 4 4-5h-3z" fill="#f5b400"/>`,
+  wind: drops('#5f8fa8', 'M3 9h11a3 3 0 1 0-3-3M3 13h15a3 3 0 1 1-3 3M3 17h7'),
   fog: CLOUD(13) + drops('#8d9a9f', 'M5 17h14M7 21h10'),
 };
 const icon = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>`;
@@ -176,8 +177,8 @@ async function checkLeg(leg) {
     let r; try { r = await fetch(url); } catch { throw new Error('Could not reach the forecast service. Showing the last saved forecast.'); }
     const j = await r.json().catch(() => null);
     if (!r.ok || !j) throw new Error(r.status === 429 ? 'The free forecast service is over its limit. Try again later.' : `Forecast failed: ${j?.reason || r.status}`);
-    const { depart, zones, w } = L.readWeather(j, leg.route.pts, leg.depart);
-    leg.unix = depart; leg.zones = zones;
+    const { depart, zones, w, grid } = L.readWeather(j, leg.route.pts, leg.depart);
+    leg.unix = depart; leg.zones = zones; leg.grid = grid;
     if (w.some(Boolean)) {
       const day = localYmd(); // one snapshot a day: a later check the same day replaces it
       leg.snaps = [...(leg.snaps || []).filter(s => s.day !== day), { day, at: Date.now(), w }].slice(-21);
@@ -194,7 +195,7 @@ async function checkLeg(leg) {
 const running = new Map();
 function checkTrip(trip, force) {
   if (running.has(trip)) return running.get(trip);
-  const due = trip.legs.filter(l => !over(l) && (force || !l.checked || (l.route && otherService(l)) || lastSnap(l)?.w.some(x => x && x.road === undefined) || Date.now() - l.checked > 36e5));
+  const due = trip.legs.filter(l => !over(l) && (force || !l.checked || (l.route && otherService(l)) || (lastSnap(l) && !l.grid) || Date.now() - l.checked > 36e5));
   if (!due.length) return Promise.resolve();
   const p = (async () => {
     trip.error = '';
@@ -209,12 +210,13 @@ function checkTrip(trip, force) {
 }
 
 /* ---------- pages ---------- */
+const spotWords = (l, i) => { const p = l.route.pts[i]; return i === 0 ? 'at the start' : i === l.route.pts.length - 1 ? 'on arrival' : /^(Near| ?\d)/.test(p.name || '') ? p.name.replace(/^Near/, 'near') : p.name ? 'near ' + p.name : miles(p.dist) + ' along'; };
 function legVerdict(l) {
   if (over(l)) return { level: -1, text: 'This drive is over' };
   const s = lastSnap(l);
   if (!s) return l.depart.slice(0, 10) > L.lastForecastDay() ? { level: -1, text: `Too early: first forecast ${dayName(L.addDays(l.depart.slice(0, 10), 1 - L.FORECAST_DAYS))}` } : { level: -1, text: 'Not checked yet' };
-  const b = L.worst(s.w), p = l.route.pts[b.i];
-  const where = b.i === 0 ? 'at the start' : b.i === l.route.pts.length - 1 ? 'on arrival' : (/^(Near| ?\d)/.test(p.name || '') ? p.name.replace(/^Near/, 'near') : p.name ? 'near ' + p.name : miles(p.dist) + ' along');
+  const b = L.worst(s.w);
+  const where = spotWords(l, b.i);
   const gaps = s.w.some(x => !x) ? ' (end of the drive is past the forecast range)' : '';
   return { level: b.level, text: (b.level ? `${LEVEL[b.level]}: ${b.why} ${where}` : LEVEL[0]) + gaps };
 }
@@ -236,7 +238,7 @@ function showTrips() {
 }
 
 function showTrip(t) {
-  view.innerHTML = `<div class="split"><div id="map"><p class="soft">Loading map</p></div><div><h1>${esc(t.name)}</h1><p id="status" class="soft small"></p><div id="legs"></div><div class="row"><button id="again" class="main">Check forecast now</button><button id="share">Share trip</button><button id="wid">Copy for widget</button><a class="btn" href="#edit-${esc(t.id)}">Edit trip</a><button id="del" class="danger">Delete</button></div><p class="soft small">Drive times are without traffic. Forecasts more than a week out often change. Check road conditions before you leave. A shared link holds this trip's addresses and times, so send it only to people you trust with them.</p></div></div>`;
+  view.innerHTML = `<div class="split"><div id="map"><p class="soft">Loading map</p></div><div><h1>${esc(t.name)}</h1><p id="status" class="soft small"></p><div id="undo"></div><div id="legs"></div><div class="row"><button id="again" class="main">Check forecast now</button><button id="share">Share trip</button><button id="wid">Copy for widget</button><a class="btn" href="#edit-${esc(t.id)}">Edit trip</a><button id="del" class="danger">Delete</button></div><p class="soft small">Drive times are without traffic. Forecasts more than a week out often change. Check road conditions before you leave. A shared link holds this trip's addresses and times, so send it only to people you trust with them.</p></div></div>`;
   fillTrip(t); drawMap(t);
   $('#again').onclick = () => refresh(t, true);
   $('#share').onclick = async () => {
@@ -277,10 +279,67 @@ function advisories(l) {
   const hour = i => at(Math.round((l.unix + pts[i].off) / 3600) * 3600, l.zones[i], { hour: 'numeric' });
   return `<div class="advice"><b>Road advisory</b><ul>${out.map(a => `<li>${dot(a.level)}<span>${esc(L.ROADS[a.kind][0].toUpperCase() + L.ROADS[a.kind].slice(1))}: ${esc(where(a.start))}${a.end > a.start && where(a.end) !== where(a.start) ? ' to ' + esc(where(a.end)) : ''}, ${hour(a.start)}${hour(a.end) !== hour(a.start) ? ' to ' + hour(a.end) : ''}</span></li>`).join('')}</ul><p class="small">From the weather in the 12 hours before you get there, assuming normal plowing and salting. Check local road reports.</p></div>`;
 }
+// GRID OF START TIMES, like the date grid of a flight search. All of it was worked out from the last forecast: looking costs no request.
+// The whole trip moves by the same number of days. The hour is that of one drive, at first the next one: the others keep theirs.
+let gridOpen = null, picked = null, everyHour = false, undo = null; // gridOpen: id of the drive whose hours are shown. picked: "day,hour". undo: {trip, legs, label}
+const wallOf = (l, d, h) => `${l.grid.days[d]}T${String(h).padStart(2, '0')}:${l.grid.min}`;
+const cellWords = (l, c) => c[0] ? `${LEVEL[c[0]]}: ${c[1]} ${spotWords(l, c[2])}` : LEVEL[0];
+const daysMoved = by => `${Math.abs(by)} day${Math.abs(by) > 1 ? 's' : ''} ${by < 0 ? 'earlier' : 'later'}`;
+// The trip with day column d, and hour h for drive l: the new starts, each drive's cell, and the reason if it cannot be
+function plan(t, l, d, h) {
+  const by = d - L.SHIFT, now = Date.now() / 1000;
+  const next = t.legs.map(x => x === l ? wallOf(l, d, h) : over(x) ? x.depart : L.addDays(x.depart.slice(0, 10), by) + x.depart.slice(10));
+  const cells = t.legs.map(x => over(x) ? null : x.grid?.cells[d]?.[x === l ? h : +x.depart.slice(11, 13)] ?? null);
+  const span = t.legs.map((x, i) => { const a = x.zones ? L.wallToUnix(next[i], x.zones[0]) : Date.parse(next[i]) / 1000; return [a, a + (x.route ? x.route.pts.at(-1).off : 0)]; });
+  const late = t.legs.some((x, i) => next[i] !== x.depart && span[i][0] < now), clash = span.findIndex((s, i) => i && next.some((n, k) => n !== t.legs[k].depart) && span[i - 1][1] > s[0]);
+  return { by, next, cells, span, no: late ? 'Already past' : clash > 0 ? `Drive ${clash} would not be finished before drive ${clash + 1} starts` : '' };
+}
+function gridPanel(t) {
+  const live = t.legs.filter(l => !over(l)), can = live.filter(l => l.grid && l.zones && l.route); if (!can.length) return '';
+  const l = can.find(x => x.id === gridOpen), toggle = `<button class="when-btn" data-grid="${esc(l ? '' : can[0].id)}" aria-expanded="${!!l}">${l ? 'Close start times' : 'Compare start times'}</button>`;
+  if (!l) return toggle;
+  const many = live.length > 1, today = localYmd(), mine = +l.depart.slice(11, 13), days = l.grid.days.map((day, d) => ({ day, d })).filter(x => x.day >= today || x.day === l.depart.slice(0, 10));
+  const hours = [...Array(24).keys()].filter(h => everyHour || h === mine || (h >= 4 && h <= 22 && (h - mine) % 2 === 0));
+  // How rough a whole start is: the worst level first, then how much of the trip has trouble
+  const rough = p => { let level = 0, bad = 0, all = 0; p.cells.forEach((c, i) => { if (c) { level = Math.max(level, c[0]); bad += c[3]; all += t.legs[i].route.pts.length; } }); return { level, share: all ? bad / all : 0 }; };
+  let best = null, here = null;
+  const cell = (d, h) => {
+    const p = plan(t, l, d, h), wall = p.next[t.legs.indexOf(l)], cur = wall === l.depart, id = d + ',' + h, name = `${dayName(wall.slice(0, 10))}, ${clock(wall)}`, own = p.cells[t.legs.indexOf(l)];
+    if (!own || (p.no && !cur)) return `<td><span class="gone" role="img" aria-label="${esc(name)}: ${own ? esc(p.no) : 'no forecast yet'}">${own ? '–' : '?'}</span></td>`;
+    const q = rough(p), score = q.level * 10 + q.share, far = Math.abs(p.by) * 24 + Math.abs(h - mine);
+    if (cur) here = score; if (!best || score < best.score - 0.001 || (score < best.score + 0.001 && far < best.far)) best = { score, far, id, name };
+    const i = p.cells.reduce((a, c, i) => c && (a < 0 || c[0] > p.cells[a][0]) ? i : a, -1), c = p.cells[i][0] ? p.cells[i] : own;
+    return `<td><button class="g${c[0]}${cur ? ' cur' : ''}" data-pick="${id}" aria-pressed="${picked === id}" aria-label="${esc(name)}: ${esc(cellWords(c === own ? l : t.legs[i], c))}${cur ? '. Your start now' : ''}">${icon(c[6])}<span>${L.shortWhy(c[1])}</span><i><b style="width:${Math.round(q.share * 100)}%"></b></i></button></td>`;
+  };
+  const head = days.map(x => { const dt = new Date(x.day + 'T12:00'); return `<th scope="col">${dt.toLocaleDateString('en-US', { weekday: 'short' })}<small>${dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</small></th>`; }).join('');
+  const table = `<table class="grid"><thead><tr><td></td>${head}</tr></thead><tbody>${hours.map(h => `<tr><th scope="row">${clock(`2027-01-01T${String(h).padStart(2, '0')}:${l.grid.min}`).replace(':00', '')}</th>${days.map(x => cell(x.d, h)).join('')}</tr>`).join('')}</tbody></table>`;
+  const tip = best && here != null ? best.score < here - 0.001 ? `<p class="small">Smoothest start here: <button class="link" data-pick="${best.id}">${esc(best.name)}</button></p>` : '<p class="small">Your start now is as smooth as any here.</p>' : '';
+  const tabs = many ? `<div class="tabs" role="group" aria-label="Hours for">${can.map(x => `<button data-hours-of="${esc(x.id)}" aria-pressed="${x === l}">${esc(short(x.from))} to ${esc(short(x.to))}</button>`).join('')}</div>` : '';
+  return `${toggle}<div class="gridbox"><p class="small soft">Each square shows the roughest weather or road for that start, and the bar how much of the way it affects. Your start now is outlined.${many ? ' A new day moves every drive together. The hours below are for:' : ''}</p>${tabs}${live.some(x => !x.grid) ? '<p class="small">Drives past the forecast range are not counted yet.</p>' : ''}${tip}${picked ? choice(t, l) : '<p><b>Tap a square to see more or switch.</b></p>'}${table}<button data-hours="1">${everyHour ? 'Show fewer hours' : 'Show every hour'}</button></div>`;
+}
+function choice(t, l) {
+  const [d, h] = picked.split(',').map(Number), p = plan(t, l, d, h), k = t.legs.indexOf(l), wall = p.next[k];
+  const drives = t.legs.map((x, i) => { if (over(x)) return ''; const c = p.cells[i], w = p.next[i];
+    const line = `${dayName(w.slice(0, 10))}, ${clock(w)}`, arrive = x.zones && x.route ? `Arrive ${at(p.span[i][1], x.zones.at(-1), { weekday: 'short', hour: 'numeric', minute: '2-digit' })}. ` : '';
+    return `<li>${dot(c ? c[0] : -1)}<span><b>${esc(short(x.from))} to ${esc(short(x.to))}</b><br>${line}. ${arrive}<br>${c ? `${esc(cellWords(x, c))}. ${c[3] ? `Trouble at ${c[3]} of ${x.route.pts.length} stops. ` : ''}${c[4]}° to ${c[5]}°.` : 'No forecast yet.'}</span></li>`; }).join('');
+  const act = wall === l.depart ? '<p class="small"><b>This is your start now.</b></p>' : p.no ? `<p class="small">${p.no}.</p>` : `<div class="row"><button class="main" data-use="1">${p.by && t.legs.length > 1 ? `Move whole trip ${daysMoved(p.by)}` : 'Use this start'}</button></div>`;
+  return `<div class="advice" id="choice"><ul>${drives}</ul>${act}</div>`;
+}
+// Move to another start. The route stays: it is not looked up again
+async function useStart(t, l) {
+  const [d, h] = picked.split(',').map(Number), p = plan(t, l, d, h); if (p.no) return;
+  undo = { trip: t, legs: t.legs, label: `${dayName(l.depart.slice(0, 10))}, ${clock(l.depart)}` };
+  const text = p.by && t.legs.length > 1 ? `Whole trip moved ${daysMoved(p.by)}.` : 'Start changed.';
+  t.legs = t.legs.map((x, i) => p.next[i] === x.depart ? x : { ...structuredClone(x), depart: p.next[i], snaps: [], checked: 0, grid: null, unix: x.zones ? L.wallToUnix(p.next[i], x.zones[0]) : null });
+  gridOpen = picked = null; save(); fillTrip(t); toast(text + ' If you use the widget, copy a new code for it.');
+  await running.get(t); refresh(t);
+}
 function fillTrip(t) {
   const checks = t.legs.map(l => l.checked).filter(Boolean);
   $('#status').innerHTML = t.error ? `<span class="err">${esc(t.error)}</span>` : checks.length ? 'Checked ' + new Date(Math.max(...checks)).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '';
-  $('#legs').innerHTML = t.legs.map((l, n) => {
+  $('#undo').innerHTML = undo?.trip === t ? `<button>Undo: back to ${esc(undo.label)}</button>` : '';
+  $('#undo').onclick = async e => { if (!e.target.closest('button')) return; t.legs = undo.legs; undo = null; $('#toast').hidden = true; save(); fillTrip(t); await running.get(t); refresh(t); };
+  $('#legs').innerHTML = gridPanel(t) + t.legs.map((l, n) => {
     const v = legVerdict(l), s = lastSnap(l), old = olderSnap(l), r = l.route;
     const rows = r ? r.pts.map((p, i) => {
       const w = s?.w[i], tz = l.zones?.[i], u = l.unix + p.off, prev = i && l.zones?.[i - 1] !== tz;
@@ -295,7 +354,18 @@ function fillTrip(t) {
     const hist = l.snaps?.length > 1 ? `<h3 class="small">How this forecast has moved</h3><div class="hist">${l.snaps.map(x => { const b = L.worst(x.w); return `<div><b>${dot(b.level)}${dayName(x.day)}</b>${b.level ? esc(b.why) : 'no trouble'}</div>`; }).join('')}</div>` : '';
     return `<section><h2>${esc(short(l.from))} to ${esc(short(l.to))}</h2><div class="leghead"><span>${dayName(l.depart.slice(0, 10))}, ${clock(l.depart)}</span>${r ? `<span>${miles(r.dist)}</span><span>${span(r.dur)}${l.stops ? ` + ${span(l.stops * 60)} of stops` : ''}</span>` : ''}${l.vias?.length ? `<span>Via ${esc(l.vias.map(v => short(v.text)).join(', '))}</span>` : ''}${over(l) ? '' : `<a href="#edit-${esc(t.id)}" data-via="${n}">Change route</a>`}</div><div class="verdict">${dot(v.level)}<span>${esc(v.text)}</span></div>${advisories(l)}${l.found ? `<p class="soft small">Best match for ${esc(l.found)}</p>` : ''}${hist}<ul class="pts">${rows}</ul></section>`;
   }).join('');
-  $('#legs').onclick = e => { const c = e.target.closest('a[data-via]'); if (c) { openVia = +c.dataset.via; return; } const b = e.target.closest('button[data-i]'); if (b && map) { map.focus(t.legs[b.dataset.leg].route.pts[b.dataset.i]); if (innerWidth < 900) scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); } };
+  $('#legs').onclick = e => { const c = e.target.closest('a[data-via]'); if (c) { openVia = +c.dataset.via; return; }
+    const g = e.target.closest('[data-grid],[data-pick],[data-hours],[data-hours-of],[data-use]');
+    if (g) {
+      const s = g.dataset;
+      if (s.use) return useStart(t, t.legs.find(x => x.id === gridOpen));
+      if (s.grid != null) { gridOpen = s.grid || null; picked = null; } else if (s.hoursOf) { gridOpen = s.hoursOf; picked = null; } else if (s.pick) picked = s.pick; else everyHour = !everyHour;
+      fillTrip(t);
+      if (s.pick) $('#choice')?.scrollIntoView({ block: 'nearest' });
+      $(s.pick ? `.grid [data-pick="${s.pick}"]` : s.grid != null ? '[data-grid]' : s.hoursOf ? `[data-hours-of="${s.hoursOf}"]` : '[data-hours]')?.focus({ preventScroll: true });
+      return;
+    }
+    const b = e.target.closest('button[data-i]'); if (b && map) { map.focus(t.legs[b.dataset.leg].route.pts[b.dataset.i]); if (innerWidth < 900) scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); } };
 }
 
 let map, drawTurn = 0; // map: {focus(point), remove()}
@@ -392,7 +462,7 @@ function showEditor(t) {
       for (const l of draft.legs) { // a changed drive starts its forecast history again
         const o = t?.legs.find(x => x.id === l.id), moved = !o || o.from !== l.from || o.to !== l.to || o.stops !== l.stops || viaText(o) !== viaText(l);
         if (moved) { l.route = null; l.found = ''; }
-        if (moved || o.depart !== l.depart) { l.snaps = []; l.checked = 0; l.unix = l.zones = null; }
+        if (moved || o.depart !== l.depart) { l.snaps = []; l.checked = 0; l.unix = l.zones = l.grid = null; }
       }
       draft.name = draft.name.trim() || (draft.legs.length > 1 ? `${short(draft.legs[0].from)} to ${short(draft.legs.at(-1).to)}` : short(draft.legs[0].to));
       if (t) trips = trips.map(x => x === t ? draft : x); else trips.push(draft);
@@ -443,7 +513,7 @@ function history(l) {
 
 /* ---------- navigation ---------- */
 function show() {
-  drawTurn++; dropMap();
+  drawTurn++; dropMap(); gridOpen = picked = undo = null;
   const h = location.hash.slice(1), find = p => h.startsWith(p) && trips.find(t => t.id === h.slice(p.length));
   let t;
   if (h === 'settings') showSettings();

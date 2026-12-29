@@ -70,3 +70,22 @@ summary{min-height:44px;display:flex;align-items:center;font-weight:600;color:va
 ol li,ul.plain li{margin:8px 0}
 @media(min-width:900px){.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,460px);gap:32px}.split #map{position:sticky;top:64px;height:calc(100vh - 84px);margin:0 0 0 -16px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* Grid of start times */
+.when-btn{margin:4px 0 8px}#undo button{margin:4px 0}
+.gridbox{margin:4px 0 16px}.gridbox .row{margin:10px 0 4px}
+.grid{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:3px;margin:8px 0}
+.grid td,.grid th{padding:0;text-align:center}
+.grid thead td,.grid tbody th{width:50px}
+.grid th{font-size:14px;font-weight:600;line-height:1.2}.grid tbody th{text-align:left}.grid th small{display:block;font-size:13px;font-weight:400;color:var(--soft)}
+.grid button,.grid .gone{width:100%;min-height:56px;padding:3px 0;border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;font-size:13px;line-height:1.1;color:var(--ink)}
+.grid svg{width:26px;height:26px}
+.grid i{display:block;width:70%;height:4px;border-radius:2px;background:light-dark(#0002,#fff3);margin-top:3px;overflow:hidden}.grid i b{display:block;height:100%;background:var(--ink)}
+.link{background:none;border:0;padding:6px 0;min-height:44px;color:var(--link);text-decoration:underline;font-size:inherit}
+.grid .gone{color:var(--soft)}
+.grid .g0{background:light-dark(#e3f0f9,#173447);border-color:transparent}
+.grid .g1{background:light-dark(#ffe9a8,#5c4700);border-color:transparent}
+.grid .g2{background:light-dark(#f8c3c4,#6e1a1e);border-color:transparent;font-weight:800}
+.grid .cur{outline:3px solid var(--ink);outline-offset:-2px}
+.grid [aria-pressed=true]{outline:3px solid var(--link);outline-offset:0;box-shadow:0 0 0 5px var(--bg)}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.tabs button{font-size:15px;padding:8px 12px}.tabs [aria-pressed=true]{background:var(--sign);color:#fff;border-color:var(--sign)}
+#choice,.gridbox{scroll-margin-top:80px}

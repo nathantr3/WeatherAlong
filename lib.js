@@ -1,5 +1,5 @@
 // Pure helpers: no DOM, no storage. Tested by tests/lib.test.mjs.
-export const HOUR = 3600, DAY = 86400, FORECAST_DAYS = 16;
+export const HOUR = 3600, DAY = 86400, FORECAST_DAYS = 16, SHIFT = 2;
 
 export function decodePolyline(s) {
   const out = []; let i = 0, lat = 0, lng = 0;
@@ -67,7 +67,8 @@ const VARS = ['temperature_2m', 'precipitation_probability', 'precipitation', 's
 export function weatherUrl(pts, departWall, now = Date.now()) {
   const day = departWall.slice(0, 10), last = lastForecastDay(now), today = new Date(now).toISOString().slice(0, 10);
   if (day > last) return null;
-  let start = addDays(day, -1), end = addDays(day, Math.ceil(pts.at(-1).off / DAY) + 1);
+  // SHIFT days each way for the grid of start times, and 1 before that for the road. The service counts places, not days: no extra cost
+  let start = addDays(day, -1 - SHIFT), end = addDays(day, Math.ceil(pts.at(-1).off / DAY) + 1 + SHIFT);
   if (start < addDays(today, -1)) start = addDays(today, -1);
   if (end > last) end = last;
   if (end < start) return null;
@@ -79,25 +80,46 @@ export function weatherUrl(pts, departWall, now = Date.now()) {
   return 'https://api.open-meteo.com/v1/forecast?' + q;
 }
 
-// Weather at each point for the hour you pass it. null = beyond the forecast.
-export function readWeather(reply, pts, departWall) {
+// Reads a reply once, then tells the weather along the drive for any start: at(depart unix) -> one entry for each point,
+// for the hour you pass it. null = beyond the forecast.
+function reader(reply, pts) {
   const list = Array.isArray(reply) ? reply : [reply];
   if (list.length !== pts.length) throw new Error('The forecast service returned an unexpected reply.');
-  const depart = wallToUnix(departWall, list[0].timezone);
-  const w = pts.map((p, i) => {
-    const h = list[i].hourly, units = list[i].hourly_units || {}, t = depart + p.off;
+  const seen = list.map(() => []);
+  const one = (i, k) => {
+    const h = list[i].hourly, units = list[i].hourly_units || {};
+    if (h.temperature_2m[k] == null) return null;
     // Go by the units the reply names: inches and miles from here on
     const toInch = units.snowfall === 'cm' ? 1 / 2.54 : 1, toMile = units.visibility === 'ft' ? 1 / 5280 : 1 / 1609.34;
-    const k = h.time.findIndex(x => Math.abs(x - t) <= HOUR / 2);
-    if (k < 0 || h.temperature_2m[k] == null) return null;
-    const g = name => h[name]?.[k] ?? null;
+    const g = name => h[name]?.[k] ?? null, from = Math.max(0, k - LOOKBACK);
     return { t: Math.round(g('temperature_2m')), pop: g('precipitation_probability'), rain: g('precipitation') ?? 0, snow: (g('snowfall') ?? 0) * toInch, code: g('weather_code') ?? 3,
       gust: g('wind_gusts_10m') == null ? null : Math.round(g('wind_gusts_10m')), vis: g('visibility') == null ? null : g('visibility') * toMile, day: g('is_day') !== 0,
-      road: roadAt(h.time.slice(Math.max(0, k - LOOKBACK), k + 1).map((at, n) => { const j = Math.max(0, k - LOOKBACK) + n, v = name => h[name]?.[j] ?? null, snow = (v('snowfall') ?? 0) * toInch;
+      road: roadAt(h.time.slice(from, k + 1).map((at, n) => { const v = name => h[name]?.[from + n] ?? null, snow = (v('snowfall') ?? 0) * toInch;
         return { at, air: v('temperature_2m'), ground: v('soil_temperature_0cm'), rain: Math.max(0, (v('precipitation') ?? 0) - snow / 7), snow, code: v('weather_code') ?? 3, pop: v('precipitation_probability'), gust: v('wind_gusts_10m') ?? 0, day: v('is_day') !== 0 }; })) };
-  });
-  return { depart, zones: list.map(l => l.timezone), w };
+  };
+  return { zones: list.map(l => l.timezone), at: depart => pts.map((p, i) => {
+    const time = list[i].hourly.time, k = Math.round((depart + p.off - time[0]) / HOUR); // hours follow each other with no gap
+    return k < 0 || k >= time.length ? null : seen[i][k] ??= one(i, k);
+  }) };
 }
+export function readWeather(reply, pts, departWall) {
+  const r = reader(reply, pts), depart = wallToUnix(departWall, r.zones[0]);
+  return { depart, zones: r.zones, w: r.at(depart), grid: gridOf(r, departWall) };
+}
+
+// Every start time, SHIFT days each way: {days: ["2027-01-01", ...], min: "00", cells: [[24 for the first day], ...]}
+// A cell: null = no forecast for the whole drive, or [level, why, point, how many points have trouble, low °F, high °F, icon]
+function gridOf(r, departWall) {
+  const days = [...Array(2 * SHIFT + 1)].map((_, d) => addDays(departWall.slice(0, 10), d - SHIFT)), min = departWall.slice(14);
+  return { days, min, cells: days.map(day => [...Array(24)].map((_, h) => {
+    const w = r.at(wallToUnix(`${day}T${String(h).padStart(2, '0')}:${min}`, r.zones[0])); if (w.some(x => !x)) return null;
+    const b = worst(w), temps = w.map(x => x.t), kinds = w.map(kind), common = [...new Set(kinds)].sort((a, b) => kinds.filter(x => x === b).length - kinds.filter(x => x === a).length)[0];
+    const x = w[b.i], icon = !b.level ? common : /gusts|blowing/.test(b.why) ? 'wind' : x.road && b.why === ROADS[x.road.kind] ? { ice: 'ice', snow: 'snow', water: 'rain' }[x.road.kind] : /visibility/.test(b.why) ? 'fog' : kind(x);
+    return [b.level, b.why, b.i, w.filter(y => grade(y).level).length, Math.min(...temps), Math.max(...temps), icon];
+  })) };
+}
+// One word for a small cell
+export const shortWhy = why => !why ? 'OK' : /possible ice/.test(why) ? 'Ice' : /freezing rain/.test(why) ? 'Ice rain' : /left on/.test(why) ? 'Slick' : /blowing/.test(why) ? 'Drifts' : /snow/.test(why) ? 'Snow' : /gusts/.test(why) ? 'Wind' : /thunder/.test(why) ? 'Storms' : /water/.test(why) ? 'Water' : /rain/.test(why) ? 'Rain' : 'Fog';
 
 const ICE = [56, 57, 66, 67], SNOW = [71, 73, 75, 77, 85, 86], STORM = [95, 96, 99], FOG = [45, 48];
 export function kind(w) {

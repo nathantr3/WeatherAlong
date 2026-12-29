@@ -85,3 +85,14 @@ test('road: crews clear it within the day', () => {
   assert.equal(L.roadAt(hrs(8, f)).level, 1); assert.equal(L.roadAt(hrs(14, f)), null);
   assert.equal(L.roadAt(hrs(14, i => ({ air: i < 3 ? 34 : 27, rain: i < 2 ? .05 : 0 }))).level, 1); assert.equal(L.roadAt(hrs(22, i => ({ air: i < 3 ? 34 : 27, rain: i < 2 ? .05 : 0 }))), null);
 });
+test('grid of start times', () => {
+  const t0 = Date.UTC(2027, 0, 2, 6) / 1000, n = 24 * 7, time = [...Array(n)].map((_, i) => t0 + i * 3600), z = 'America/Chicago'; // from Jan 2, midnight in Chicago
+  const snowy = i => i >= 72 && i < 96; // all of Jan 5
+  const mk = () => ({ timezone: z, hourly_units: { snowfall: 'inch', visibility: 'ft' }, hourly: { time, temperature_2m: time.map(() => 25), weather_code: time.map((_, i) => snowy(i) ? 75 : 0), snowfall: time.map((_, i) => snowy(i) ? .5 : 0), precipitation: time.map((_, i) => snowy(i) ? .07 : 0), precipitation_probability: time.map((_, i) => snowy(i) ? 90 : 0), wind_gusts_10m: time.map(() => 5), visibility: time.map(() => 50000), is_day: time.map(() => 1) } });
+  const r = L.readWeather([mk(), mk()], pts, '2027-01-05T08:30'), g = r.grid;
+  assert.deepEqual(g.days, ['2027-01-03', '2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07']); assert.equal(g.min, '30'); assert.equal(g.cells[0].length, 24);
+  assert.equal(g.cells[2][8][0], 2); assert.equal(g.cells[2][8][0], L.worst(r.w).level); assert.equal(g.cells[1][8][0], 0); assert.equal(g.cells[1][8][6], 'sun');
+  assert.equal(L.shortWhy(g.cells[3][4][1]), 'Slick'); assert.equal(g.cells[3][20][0], 0); assert.equal(L.shortWhy('possible ice on the road'), 'Ice'); assert.equal(L.shortWhy('41 mph gusts'), 'Wind');
+  const u = new URL(L.weatherUrl(pts, '2027-01-05T08:30', now)).searchParams; assert.equal(u.get('start_date'), '2027-01-02'); assert.equal(u.get('end_date'), '2027-01-09');
+  assert.equal(L.readWeather([mk(), mk()], pts, '2027-01-08T08:00').grid.cells[4][12], null);
+});
