@@ -61,7 +61,7 @@ export function wallToUnix(wall, tz) {
 export const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * DAY * 1000).toISOString().slice(0, 10);
 export const lastForecastDay = (now = Date.now()) => addDays(new Date(now).toISOString().slice(0, 10), FORECAST_DAYS - 1);
 
-const VARS = ['temperature_2m', 'precipitation_probability', 'precipitation', 'snowfall', 'weather_code', 'wind_gusts_10m', 'visibility', 'is_day'];
+const VARS = ['temperature_2m', 'precipitation_probability', 'precipitation', 'snowfall', 'weather_code', 'wind_gusts_10m', 'visibility', 'is_day', 'soil_temperature_0cm'];
 
 // null when no part of the drive is inside the forecast range yet
 export function weatherUrl(pts, departWall, now = Date.now()) {
@@ -92,7 +92,9 @@ export function readWeather(reply, pts, departWall) {
     if (k < 0 || h.temperature_2m[k] == null) return null;
     const g = name => h[name]?.[k] ?? null;
     return { t: Math.round(g('temperature_2m')), pop: g('precipitation_probability'), rain: g('precipitation') ?? 0, snow: (g('snowfall') ?? 0) * toInch, code: g('weather_code') ?? 3,
-      gust: g('wind_gusts_10m') == null ? null : Math.round(g('wind_gusts_10m')), vis: g('visibility') == null ? null : g('visibility') * toMile, day: g('is_day') !== 0 };
+      gust: g('wind_gusts_10m') == null ? null : Math.round(g('wind_gusts_10m')), vis: g('visibility') == null ? null : g('visibility') * toMile, day: g('is_day') !== 0,
+      road: roadAt(h.time.slice(Math.max(0, k - LOOKBACK), k + 1).map((at, n) => { const j = Math.max(0, k - LOOKBACK) + n, v = name => h[name]?.[j] ?? null, snow = (v('snowfall') ?? 0) * toInch;
+        return { at, air: v('temperature_2m'), ground: v('soil_temperature_0cm'), rain: Math.max(0, (v('precipitation') ?? 0) - snow / 7), snow, code: v('weather_code') ?? 3, pop: v('precipitation_probability'), gust: v('wind_gusts_10m') ?? 0, day: v('is_day') !== 0 }; })) };
   });
   return { depart, zones: list.map(l => l.timezone), w };
 }
@@ -111,6 +113,50 @@ export function kind(w) {
 }
 export const WORDS = { ice: 'Freezing rain', snow: 'Snow', storm: 'Thunderstorms', fog: 'Fog', rain: 'Rain', cloud: 'Cloudy', partly: 'Partly cloudy', partlynight: 'Partly cloudy', sun: 'Clear', moon: 'Clear' };
 
+// THE ROAD, not the sky: what the weather of the last 12 hours may have left on it when you get there.
+// A rough hour by hour account of water, ice and snow on the road. It assumes crews are out: once the snow or
+// ice stops falling, what is left fades by half every 3 to 4 hours. It cannot know the real plowing or salt, so it speaks of "possible".
+// hours: [{at, air, ground (°F, or null), rain, snow (inches), code, pop, gust (mph), day}], oldest first, the last one is the hour you pass.
+// Returns null, or {level, kind: ice|snow|blow|water, why, at (unix time of the last rain or snow), amount (inches), low (°F)}
+const LOOKBACK = 12;
+export function roadAt(hours) {
+  let wet = 0, from = '', ice = 0, iceFrom = '', glaze = false, snow = 0, rainAt = 0, snowAt = 0, fell = 0, low = 99;
+  for (const h of hours) {
+    if (h.air == null) continue;
+    const cold = Math.min(h.air, h.ground ?? h.air), icy = ICE.includes(h.code);
+    if (h.pop == null || h.pop >= 30) { // unlikely rain or snow leaves nothing
+      if (icy && h.rain > 0) { ice = Math.min(0.3, ice + h.rain); iceFrom = 'freezing rain'; glaze = true; rainAt = h.at; }
+      else if (h.rain >= 0.01) { wet = Math.min(0.05, wet + h.rain); from = 'rain'; rainAt = h.at; }
+      if (h.snow >= 0.05) { snow += h.snow; fell += h.snow; snowAt = h.at; }
+    }
+    if (h.air >= 34) {
+      const melt = Math.min(snow, 0.04 * (h.air - 32)); snow -= melt;
+      if (melt > 0.02) { wet = Math.min(0.05, wet + melt / 7); if (rainAt < h.at - 3 * HOUR) from = 'melting snow'; }
+      if (cold > 31.5) ice = Math.max(0, ice - 0.01 * (h.air - 32)); if (!ice) glaze = false;
+    }
+    if (cold <= 31.5 && h.air <= 36) { if (wet > 0.003) { ice = Math.min(0.3, ice + wet); if (!glaze) iceFrom = from; } wet = 0; }
+    else wet = Math.max(0, wet - (h.day ? 0.006 : 0.003)); // it dries
+    if (ice) low = Math.min(low, Math.round(cold)); else low = 99;
+    snow *= h.snow >= 0.05 ? 0.95 : 0.82; ice *= icy ? 0.96 : 0.82; // plows, salt and traffic, slower to win while it still comes down
+    if (snow < 0.1) { snow = 0; if (h.at - snowAt > 6 * HOUR) fell = 0; }
+  }
+  const last = hours.at(-1), end = last.at, now = Math.round(last.air), found = [];
+  if (ice >= 0.004) found.push({ level: glaze && ice >= 0.02 ? 2 : 1, kind: 'ice', why: iceFrom, at: iceFrom === 'melting snow' ? snowAt : rainAt, amount: 0, low });
+  if (fell >= 1 && now <= 30 && last.gust >= 30) found.push({ level: last.gust >= 40 ? 2 : 1, kind: 'blow', why: 'snow', at: snowAt, amount: +fell.toFixed(1), low: now });
+  if (snow >= 0.3) found.push({ level: snow >= 2 ? 2 : 1, kind: 'snow', why: 'snow', at: snowAt, amount: +fell.toFixed(1), low: now });
+  const soak = hours.slice(-3).reduce((t, h) => t + h.rain, 0);
+  if (soak >= 1) found.push({ level: 1, kind: 'water', why: 'rain', at: rainAt || end, amount: +soak.toFixed(1), low: now });
+  return found.sort((a, b) => b.level - a.level)[0] || null;
+}
+export const ROADS = { ice: 'possible ice on the road', snow: 'snow left on the road', blow: 'blowing snow', water: 'standing water' };
+// In words. clock: unix seconds -> "9 AM"
+export function roadWords(r, clock) {
+  if (r.kind === 'ice') return r.why === 'freezing rain' ? `Possible ice: freezing rain until about ${clock(r.at)}` : r.why === 'melting snow' ? `Possible ice: melted snow may refreeze (${r.low}°)` : `Possible ice: rain until about ${clock(r.at)}, then freezing (${r.low}°)`;
+  if (r.kind === 'blow') return `Blowing snow: ${r.amount} in fell by about ${clock(r.at)}, with strong wind`;
+  if (r.kind === 'snow') return `May be slippery: ${r.amount} in of snow fell by about ${clock(r.at)}`;
+  return `Possible standing water: ${r.amount} in of rain in 3 hours`;
+}
+
 // 0 fine, 1 take care, 2 rough. why = the reason that set the level.
 // snow and rain are inches per hour, gust is mph, vis is miles.
 export function grade(w) {
@@ -124,6 +170,7 @@ export function grade(w) {
   if (w.gust >= 50) r.push([2, w.gust + ' mph gusts']); else if (w.gust >= 38) r.push([1, w.gust + ' mph gusts']);
   const m = w.vis;
   if (m != null && m < 0.25) r.push([2, 'very low visibility']); else if (m != null && m < 1 && !r.length) r.push([1, 'low visibility']);
+  if (w.road) r.push([w.road.level, ROADS[w.road.kind]]);
   r.sort((a, b) => b[0] - a[0]);
   return r.length ? { level: r[0][0], why: r[0][1] } : { level: 0, why: '' };
 }
@@ -142,12 +189,14 @@ export function change(now, old) {
   if (now.pop != null && old.pop != null && Math.abs(now.pop - old.pop) >= 15) out.push(`chance was ${old.pop}%`);
   if (Math.abs(now.t - old.t) >= 6) out.push(`was ${old.t}°`);
   if (now.gust != null && old.gust != null && Math.abs(now.gust - old.gust) >= 12) out.push(`gusts were ${old.gust}`);
+  // Forecasts saved before this check existed have no road at all: no news then
+  if (old.road !== undefined && now.road && !old.road) out.push('road risk is new'); else if (old.road && !now.road) out.push(`had ${ROADS[old.road.kind]}`);
   return out.join(', ');
 }
 export function trend(w, old) { // 1 worse, -1 better, 0 same
   const sum = l => l.reduce((t, x) => t + (x ? grade(x).level : 0), 0);
   const both = w.map((x, i) => x && old[i] ? i : -1).filter(i => i >= 0);
-  return Math.sign(sum(both.map(i => w[i])) - sum(both.map(i => old[i])));
+  return Math.sign(sum(both.map(i => old[i].road === undefined ? { ...w[i], road: null } : w[i])) - sum(both.map(i => old[i])));
 }
 
 // WIDGET CODE. A trip in at most 100 characters, to paste into the Home Screen widget. The widget's parse() is the twin of this.

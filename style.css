@@ -56,6 +56,8 @@ legend+*{clear:both}
 .pts .when{font-weight:600}.pts .when small{display:block;font-weight:400;color:var(--soft);font-size:13px}
 .pts .where{font-weight:600;overflow-wrap:anywhere}
 .pts .what{font-size:15px;color:var(--soft);display:block;font-weight:400}
+.pts .road{display:block;font-size:15px;font-weight:600;border-left:4px solid var(--l1);padding-left:8px;margin:4px 0}.pts .road.r2{border-color:var(--l2)}
+.advice{background:var(--panel);border-radius:10px;padding:12px 14px;margin:10px 0}.advice ul{list-style:none;margin:6px 0;padding:0}.advice li{display:flex;gap:10px;align-items:baseline;margin:6px 0}.advice p{margin:4px 0 0;color:var(--soft)}
 .pts .chg{display:block;font-size:14px;font-weight:600;color:var(--link)}
 .pts .temp{font-size:24px;font-weight:800}
 .pts .lv{display:inline-block;width:11px;height:11px;margin-right:7px}

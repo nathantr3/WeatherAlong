@@ -7,6 +7,7 @@ Map a drive and see the forecast for each stretch at the hour you'll be there. S
 - Optional: save your own Google Maps key in the app to use Google's map, routes and address search instead.
 - Weather: [Open-Meteo](https://open-meteo.com/) (free for non-commercial use, 16 days ahead).
 - **Share trip** makes a link with the plan inside it. Opening it saves the trip in the friend's browser. No server is involved.
+- Road advisories: looks at the 12 hours before you reach each point for ice, leftover snow, blowing snow or standing water. A rule of thumb, not an official warning.
 - Trips are saved in your browser. Use **Settings > Export trips** to back them up.
 
 ## Run it

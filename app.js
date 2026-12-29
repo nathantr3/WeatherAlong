@@ -194,7 +194,7 @@ async function checkLeg(leg) {
 const running = new Map();
 function checkTrip(trip, force) {
   if (running.has(trip)) return running.get(trip);
-  const due = trip.legs.filter(l => !over(l) && (force || !l.checked || (l.route && otherService(l)) || Date.now() - l.checked > 36e5));
+  const due = trip.legs.filter(l => !over(l) && (force || !l.checked || (l.route && otherService(l)) || lastSnap(l)?.w.some(x => x && x.road === undefined) || Date.now() - l.checked > 36e5));
   if (!due.length) return Promise.resolve();
   const p = (async () => {
     trip.error = '';
@@ -266,6 +266,17 @@ async function refresh(t, force) {
   if (here()) { $('#again').disabled = false; fillTrip(t); drawMap(t); }
 }
 
+// "9 AM", or "Fri 9 AM" when that was another day than the one you pass on
+const roadClock = (tz, pass) => t => at(t, tz, { hour: 'numeric', ...(at(t, tz, { day: 'numeric' }) !== at(pass, tz, { day: 'numeric' }) && { weekday: 'short' }) });
+// One line for each stretch with the same trouble left on the road
+function advisories(l) {
+  const s = lastSnap(l), pts = l.route?.pts, out = []; if (!s || !l.zones || over(l)) return '';
+  const where = i => i === 0 ? short(l.from) : i === pts.length - 1 ? short(l.to) : (pts[i].name || miles(pts[i].dist) + ' along').replace(/, [A-Z]{2}$/, '');
+  s.w.forEach((w, i) => { const r = w?.road, p = out.at(-1); if (!r) return; if (p && p.kind === r.kind && p.end === i - 1) { p.end = i; p.level = Math.max(p.level, r.level); } else out.push({ kind: r.kind, level: r.level, start: i, end: i }); });
+  if (!out.length) return '';
+  const hour = i => at(Math.round((l.unix + pts[i].off) / 3600) * 3600, l.zones[i], { hour: 'numeric' });
+  return `<div class="advice"><b>Road advisory</b><ul>${out.map(a => `<li>${dot(a.level)}<span>${esc(L.ROADS[a.kind][0].toUpperCase() + L.ROADS[a.kind].slice(1))}: ${esc(where(a.start))}${a.end > a.start && where(a.end) !== where(a.start) ? ' to ' + esc(where(a.end)) : ''}, ${hour(a.start)}${hour(a.end) !== hour(a.start) ? ' to ' + hour(a.end) : ''}</span></li>`).join('')}</ul><p class="small">From the weather in the 12 hours before you get there, assuming normal plowing and salting. Check local road reports.</p></div>`;
+}
 function fillTrip(t) {
   const checks = t.legs.map(l => l.checked).filter(Boolean);
   $('#status').innerHTML = t.error ? `<span class="err">${esc(t.error)}</span>` : checks.length ? 'Checked ' + new Date(Math.max(...checks)).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '';
@@ -278,10 +289,11 @@ function fillTrip(t) {
       if (!w) return `<li><button data-leg="${n}" data-i="${i}"><span class="when">${when}</span><span></span><span class="where">${esc(where)}<span class="what">${s ? 'Past the forecast range' : 'No forecast yet'}</span></span><span></span></button></li>`;
       const g = L.grade(w), k = L.kind(w), c = old ? L.change(w, old.w[i]) : '';
       const bits = [L.WORDS[k] + (w.pop != null && (w.pop >= 10 || ['rain', 'snow', 'ice', 'storm'].includes(k)) ? ` ${w.pop}%` : ''), k === 'snow' && w.snow >= 0.05 && `${w.snow.toFixed(1)} in/h`, w.gust >= 25 && `gusts ${w.gust} mph`, w.vis != null && w.vis < 2 && `visibility ${w.vis.toFixed(1)} mi`].filter(Boolean).join(', ');
-      return `<li><button data-leg="${n}" data-i="${i}"><span class="when">${when}</span>${icon(k)}<span class="where">${g.level ? `<span class="dot lv l${g.level}" role="img" aria-label="${LEVEL[g.level]}"></span>` : ''}${esc(where)}<span class="what">${bits}</span>${c ? `<span class="chg">${esc(c)}</span>` : ''}</span><span class="temp">${w.t}°</span></button></li>`;
+      const road = w.road && tz ? `<span class="road r${w.road.level}">${esc(L.roadWords(w.road, roadClock(tz, u)))}</span>` : '';
+      return `<li><button data-leg="${n}" data-i="${i}"><span class="when">${when}</span>${icon(k)}<span class="where">${g.level ? `<span class="dot lv l${g.level}" role="img" aria-label="${LEVEL[g.level]}"></span>` : ''}${esc(where)}<span class="what">${bits}</span>${road}${c ? `<span class="chg">${esc(c)}</span>` : ''}</span><span class="temp">${w.t}°</span></button></li>`;
     }).join('') : '';
     const hist = l.snaps?.length > 1 ? `<h3 class="small">How this forecast has moved</h3><div class="hist">${l.snaps.map(x => { const b = L.worst(x.w); return `<div><b>${dot(b.level)}${dayName(x.day)}</b>${b.level ? esc(b.why) : 'no trouble'}</div>`; }).join('')}</div>` : '';
-    return `<section><h2>${esc(short(l.from))} to ${esc(short(l.to))}</h2><div class="leghead"><span>${dayName(l.depart.slice(0, 10))}, ${clock(l.depart)}</span>${r ? `<span>${miles(r.dist)}</span><span>${span(r.dur)}${l.stops ? ` + ${span(l.stops * 60)} of stops` : ''}</span>` : ''}${l.vias?.length ? `<span>Via ${esc(l.vias.map(v => short(v.text)).join(', '))}</span>` : ''}${over(l) ? '' : `<a href="#edit-${esc(t.id)}" data-via="${n}">Change route</a>`}</div><div class="verdict">${dot(v.level)}<span>${esc(v.text)}</span></div>${l.found ? `<p class="soft small">Best match for ${esc(l.found)}</p>` : ''}${hist}<ul class="pts">${rows}</ul></section>`;
+    return `<section><h2>${esc(short(l.from))} to ${esc(short(l.to))}</h2><div class="leghead"><span>${dayName(l.depart.slice(0, 10))}, ${clock(l.depart)}</span>${r ? `<span>${miles(r.dist)}</span><span>${span(r.dur)}${l.stops ? ` + ${span(l.stops * 60)} of stops` : ''}</span>` : ''}${l.vias?.length ? `<span>Via ${esc(l.vias.map(v => short(v.text)).join(', '))}</span>` : ''}${over(l) ? '' : `<a href="#edit-${esc(t.id)}" data-via="${n}">Change route</a>`}</div><div class="verdict">${dot(v.level)}<span>${esc(v.text)}</span></div>${advisories(l)}${l.found ? `<p class="soft small">Best match for ${esc(l.found)}</p>` : ''}${hist}<ul class="pts">${rows}</ul></section>`;
   }).join('');
   $('#legs').onclick = e => { const c = e.target.closest('a[data-via]'); if (c) { openVia = +c.dataset.via; return; } const b = e.target.closest('button[data-i]'); if (b && map) { map.focus(t.legs[b.dataset.leg].route.pts[b.dataset.i]); if (innerWidth < 900) scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); } };
 }
@@ -396,7 +408,7 @@ function showSettings() {
   <form id="kf"><label for="gkey">${has ? 'Replace the Google key' : 'Google Maps key (optional)'}</label><input id="gkey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required><div class="row"><button class="main">${has ? 'Save key' : 'Save key and use Google'}</button>${has ? '<button type="button" id="rm" class="danger">Remove key</button>' : ''}</div></form>
   <details><summary>How to get a Google key</summary><ol><li>Open <a href="https://console.cloud.google.com/google/maps-apis/credentials" target="_blank" rel="noopener">Google Maps credentials</a>, make a project and turn on billing.</li><li>Turn on these APIs: Maps JavaScript, Places (New), Routes and Geocoding.</li><li>Create an API key and open it.</li><li>Under Application restrictions choose Websites and add <b>${esc(location.origin)}/*</b></li><li>Under API restrictions, allow only those four.</li><li>Paste the key above.</li></ol></details>
   <h2>Back up your trips</h2><p>Trips live only in this browser. A backup holds your trips and their forecast history, never your key.</p><div class="row"><button id="out">Export trips</button><button id="in">Import trips</button><input id="file" type="file" accept=".json,application/json" hidden></div>
-  <h2>What the colors mean</h2><ul class="plain" style="list-style:none;padding:0"><li class="state">${dot(0)}<span>No trouble expected.</span></li><li class="state">${dot(1)}<span>Take care: snow, fog, steady rain, rain near freezing, or gusts of 38 mph or more.</span></li><li class="state">${dot(2)}<span>Rough: likely freezing rain or thunderstorms, heavy snow or rain, gusts of 50 mph or more, or visibility under a quarter mile.</span></li></ul>
+  <h2>What the colors mean</h2><ul class="plain" style="list-style:none;padding:0"><li class="state">${dot(0)}<span>No trouble expected.</span></li><li class="state">${dot(1)}<span>Take care: snow, fog, steady rain, rain near freezing, gusts of 38 mph or more, or a road that may still be icy, snowy or flooded from earlier weather.</span></li><li class="state">${dot(2)}<span>Rough: likely freezing rain or thunderstorms, heavy snow or rain, gusts of 50 mph or more, or visibility under a quarter mile.</span></li></ul>
   <p class="soft small">These are this app's own rules of thumb, not official warnings. Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a>.</p>
   <p class="soft small">The free map uses <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>, routes from <a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener">OSRM by FOSSGIS</a> and address search by <a href="https://photon.komoot.io/" target="_blank" rel="noopener">Photon</a>, with <a href="https://nominatim.org/" target="_blank" rel="noopener">Nominatim</a> and Open-Meteo as backups, all with data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. These services see the places you look up. They are shared and run for free, so please go easy on them.</p></div>`;
   $('#kf').onsubmit = e => { e.preventDefault(); if (store.set('wa.key', $('#gkey').value.trim())) { trips.forEach(t => t.error = ''); location.hash = '#trips'; location.reload(); } };
@@ -422,7 +434,7 @@ const posOf = p => p && Number.isFinite(p.lat) && Number.isFinite(p.lng) ? { lat
 function history(l) {
   const n = x => typeof x === 'number' && isFinite(x), r = l.route;
   if (!r || typeof r.poly !== 'string' || !Array.isArray(r.pts) || r.pts.length < 2 || ![r.at, r.dist, r.dur].every(n) || !r.pts.every(p => [p.lat, p.lng, p.off, p.dist].every(n))) return {};
-  const okW = w => w === null || (w && [w.t, w.rain, w.snow, w.code].every(n) && [w.pop, w.gust, w.vis].every(x => x === null || n(x)));
+  const okW = w => w === null || (w && [w.t, w.rain, w.snow, w.code].every(n) && [w.pop, w.gust, w.vis].every(x => x === null || n(x)) && (w.road == null || (L.ROADS[w.road.kind] && [w.road.level, w.road.at, w.road.amount, w.road.low].every(n) && [1, 2].includes(w.road.level))));
   const snaps = (Array.isArray(l.snaps) ? l.snaps : []).filter(s => /^\d{4}-\d\d-\d\d$/.test(s.day) && Array.isArray(s.w) && s.w.length === r.pts.length && s.w.every(okW) && s.w.some(Boolean)).slice(-21);
   const zone = z => { try { new Intl.DateTimeFormat('en', { timeZone: z }); return typeof z === 'string'; } catch { return false; } };
   const timed = n(l.unix) && Array.isArray(l.zones) && l.zones.length === r.pts.length && l.zones.every(zone);

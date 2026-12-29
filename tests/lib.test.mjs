@@ -54,3 +54,34 @@ test('backup names and cities', () => {
   const list = ['Portland, OR', 'Portland, ME', 'Segovia, Castile and León, Spain'].map(text => ({ text }));
   assert.equal(Free.rightCity('Portland, ME', list).text, 'Portland, ME'); assert.equal(Free.rightCity('Portland, Oregon, USA', list).text, 'Portland, OR'); assert.equal(Free.rightCity('Portland', list).text, 'Portland, OR'); assert.equal(Free.rightCity('Portland, TX', list), undefined); assert.equal(Free.rightCity('Portland, ME 04101', list).text, 'Portland, ME'); assert.equal(Free.rightCity('Segovia, Spain', list).text, list[2].text);
 });
+
+// Road model. f(i) gives the hour, i hours after midnight; you pass at hour n
+const day0 = Date.UTC(2027, 0, 5) / 1000, hrs = (n, f) => [...Array(n + 1)].map((_, i) => ({ at: day0 + i * 3600, air: 40, ground: null, rain: 0, snow: 0, code: 3, pop: 80, gust: 5, day: i > 7 && i < 17, ...f(i) }));
+test('road: rain, then a freeze', () => {
+  const r = L.roadAt(hrs(18, i => ({ air: i < 15 ? 38 : 27, rain: i === 9 || i === 10 ? .1 : 0 })));
+  assert.equal(r.kind, 'ice'); assert.equal(r.at, day0 + 10 * 3600); assert.match(L.roadWords(r, () => '10 AM'), /rain until about 10 AM, then freezing \(27°\)/);
+});
+test('road: rain with no freeze, or dried long before it, leaves nothing', () => {
+  assert.equal(L.roadAt(hrs(18, i => ({ air: 45, rain: i === 9 ? .2 : 0 }))), null);
+  assert.equal(L.roadAt(hrs(30, i => ({ air: i < 26 ? 48 : 25, rain: i === 5 ? .2 : 0 }))), null);
+  assert.equal(L.roadAt(hrs(18, i => ({ air: i < 15 ? 38 : 27, rain: i === 9 ? .1 : 0, pop: 10 }))), null);
+});
+test('road: a cold surface freezes though the air is above', () => assert.equal(L.roadAt(hrs(14, i => ({ air: 34, ground: i > 11 ? 30 : 33, rain: i === 10 ? .1 : 0 }))).kind, 'ice'));
+test('road: morning snow, slippery afternoon, clear after a thaw', () => {
+  const f = air => i => ({ air, snow: i >= 6 && i < 10 ? .6 : 0, rain: 0, code: 73 });
+  const r = L.roadAt(hrs(15, f(28))); assert.equal(r.kind, 'snow'); assert.equal(r.amount, 2.4); assert.match(L.roadWords(r, () => '9 AM'), /2.4 in of snow fell by about 9 AM/);
+  assert.equal(L.roadAt(hrs(30, i => ({ ...f(i < 10 ? 30 : 48)(i) }))), null);
+  assert.equal(L.roadAt(hrs(15, i => ({ ...f(25)(i), gust: 35 }))).kind, 'blow');
+});
+test('road: melt by day, ice by night', () => { const r = L.roadAt(hrs(21, i => ({ air: i < 9 ? 30 : i < 17 ? 38 : 24, snow: i > 2 && i < 6 ? .5 : 0 }))); assert.equal(r.kind, 'ice'); assert.equal(r.why, 'melting snow'); });
+test('road: freezing rain is rough, a downpour leaves water', () => { assert.equal(L.roadAt(hrs(12, i => ({ air: 30, rain: i > 8 && i < 11 ? .05 : 0, code: i > 8 && i < 11 ? 66 : 3 }))).level, 2); assert.equal(L.roadAt(hrs(12, i => ({ air: 60, rain: i > 9 ? .5 : 0 }))).kind, 'water'); });
+test('road: raises the grade, and forecasts saved before it are not called worse', () => {
+  const road = { level: 1, kind: 'ice', why: 'rain', at: 0, amount: 0, low: 28 };
+  assert.deepEqual(L.grade(w({ road })), { level: 1, why: 'possible ice on the road' });
+  assert.equal(L.trend([w({ road })], [w()]), 0); assert.equal(L.trend([w({ road })], [w({ road: null })]), 1); assert.equal(L.change(w({ road }), w()), ''); assert.equal(L.change(w({ road }), w({ road: null })), 'road risk is new');
+});
+test('road: crews clear it within the day', () => {
+  const f = i => ({ air: 27, snow: i < 4 ? .6 : 0 });
+  assert.equal(L.roadAt(hrs(8, f)).level, 1); assert.equal(L.roadAt(hrs(14, f)), null);
+  assert.equal(L.roadAt(hrs(14, i => ({ air: i < 3 ? 34 : 27, rain: i < 2 ? .05 : 0 }))).level, 1); assert.equal(L.roadAt(hrs(22, i => ({ air: i < 3 ? 34 : 27, rain: i < 2 ? .05 : 0 }))), null);
+});

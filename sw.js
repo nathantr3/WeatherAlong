@@ -1,5 +1,5 @@
 // Keeps the app opening offline with your last saved forecast. Only this app's own files are cached.
-const CACHE = 'weatheralong-8';
+const CACHE = 'weatheralong-9';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'lib.js', 'free.js', 'cities.js', 'manifest.webmanifest', 'icons/icon-192.png'];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); });
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('weatheralong-') && k !== CACHE).map(k => caches.delete(k)))).then(() => clients.claim())));
