@@ -280,8 +280,11 @@ function advisories(l) {
   return `<div class="advice"><b>Road advisory</b><ul>${out.map(a => `<li>${dot(a.level)}<span>${esc(L.ROADS[a.kind][0].toUpperCase() + L.ROADS[a.kind].slice(1))}: ${esc(where(a.start))}${a.end > a.start && where(a.end) !== where(a.start) ? ' to ' + esc(where(a.end)) : ''}, ${hour(a.start)}${hour(a.end) !== hour(a.start) ? ' to ' + hour(a.end) : ''}</span></li>`).join('')}</ul><p class="small">From the weather in the 12 hours before you get there, assuming normal plowing and salting. Check local road reports.</p></div>`;
 }
 // GRID OF START TIMES, like the date grid of a flight search. All of it was worked out from the last forecast: looking costs no request.
-// The whole trip moves by the same number of days. The hour is that of one drive, at first the next one: the others keep theirs.
-let gridOpen = null, picked = null, everyHour = false, undo = null; // gridOpen: id of the drive whose hours are shown. picked: "day,hour". undo: {trip, legs, label}
+// Two views. Whole trip: a square is the worst of all drives, and the hour is when the trip starts. One drive: only that drive, and its own hour.
+// In both, a new day moves the whole trip, and a new hour changes one drive: the others keep theirs.
+let gridOpen = null, picked = null, everyHour = false, undo = null; // gridOpen: 'trip' or a drive's id. picked: "day,hour". undo: {trip, legs, label}
+const gridDrives = t => t.legs.filter(l => !over(l) && l.grid && l.zones && l.route);
+const gridLeg = t => { const can = gridDrives(t); return gridOpen === 'trip' ? can[0] : can.find(x => x.id === gridOpen); }; // the drive that the hours are for
 const wallOf = (l, d, h) => `${l.grid.days[d]}T${String(h).padStart(2, '0')}:${l.grid.min}`;
 const cellWords = (l, c) => c[0] ? `${LEVEL[c[0]]}: ${c[1]} ${spotWords(l, c[2])}` : LEVEL[0];
 const daysMoved = by => `${Math.abs(by)} day${Math.abs(by) > 1 ? 's' : ''} ${by < 0 ? 'earlier' : 'later'}`;
@@ -295,27 +298,28 @@ function plan(t, l, d, h) {
   return { by, next, cells, span, no: late ? 'Already past' : clash > 0 ? `Drive ${clash} would not be finished before drive ${clash + 1} starts` : '' };
 }
 function gridPanel(t) {
-  const live = t.legs.filter(l => !over(l)), can = live.filter(l => l.grid && l.zones && l.route); if (!can.length) return '';
-  const l = can.find(x => x.id === gridOpen), toggle = `<button class="when-btn" data-grid="${esc(l ? '' : can[0].id)}" aria-expanded="${!!l}">${l ? 'Close start times' : 'Compare start times'}</button>`;
+  const live = t.legs.filter(l => !over(l)), can = gridDrives(t); if (!can.length) return '';
+  const l = gridLeg(t), whole = gridOpen === 'trip', toggle = `<button class="when-btn" data-grid="${l ? '' : 'trip'}" aria-expanded="${!!l}">${l ? 'Close start times' : 'Compare start times'}</button>`;
   if (!l) return toggle;
   const many = live.length > 1, today = localYmd(), mine = +l.depart.slice(11, 13), days = l.grid.days.map((day, d) => ({ day, d })).filter(x => x.day >= today || x.day === l.depart.slice(0, 10));
   const hours = [...Array(24).keys()].filter(h => everyHour || h === mine || (h >= 4 && h <= 22 && (h - mine) % 2 === 0));
   // How rough a whole start is: the worst level first, then how much of the trip has trouble
-  const rough = p => { let level = 0, bad = 0, all = 0; p.cells.forEach((c, i) => { if (c) { level = Math.max(level, c[0]); bad += c[3]; all += t.legs[i].route.pts.length; } }); return { level, share: all ? bad / all : 0 }; };
+  const rough = p => { let level = 0, bad = 0, all = 0; p.cells.forEach((c, i) => { if (c && (whole || t.legs[i] === l)) { level = Math.max(level, c[0]); bad += c[3]; all += t.legs[i].route.pts.length; } }); return { level, share: all ? bad / all : 0 }; };
   let best = null, here = null;
   const cell = (d, h) => {
     const p = plan(t, l, d, h), wall = p.next[t.legs.indexOf(l)], cur = wall === l.depart, id = d + ',' + h, name = `${dayName(wall.slice(0, 10))}, ${clock(wall)}`, own = p.cells[t.legs.indexOf(l)];
     if (!own || (p.no && !cur)) return `<td><span class="gone" role="img" aria-label="${esc(name)}: ${own ? esc(p.no) : 'no forecast yet'}">${own ? '–' : '?'}</span></td>`;
     const q = rough(p), score = q.level * 10 + q.share, far = Math.abs(p.by) * 24 + Math.abs(h - mine);
     if (cur) here = score; if (!best || score < best.score - 0.001 || (score < best.score + 0.001 && far < best.far)) best = { score, far, id, name };
-    const i = p.cells.reduce((a, c, i) => c && (a < 0 || c[0] > p.cells[a][0]) ? i : a, -1), c = p.cells[i][0] ? p.cells[i] : own;
+    const i = !whole ? t.legs.indexOf(l) : p.cells.reduce((a, c, i) => c && (a < 0 || c[0] > p.cells[a][0]) ? i : a, -1), c = p.cells[i][0] ? p.cells[i] : own;
     return `<td><button class="g${c[0]}${cur ? ' cur' : ''}" data-pick="${id}" aria-pressed="${picked === id}" aria-label="${esc(name)}: ${esc(cellWords(c === own ? l : t.legs[i], c))}${cur ? '. Your start now' : ''}">${icon(c[6])}<span>${L.shortWhy(c[1])}</span><i><b style="width:${Math.round(q.share * 100)}%"></b></i></button></td>`;
   };
   const head = days.map(x => { const dt = new Date(x.day + 'T12:00'); return `<th scope="col">${dt.toLocaleDateString('en-US', { weekday: 'short' })}<small>${dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</small></th>`; }).join('');
   const table = `<table class="grid"><thead><tr><td></td>${head}</tr></thead><tbody>${hours.map(h => `<tr><th scope="row">${clock(`2027-01-01T${String(h).padStart(2, '0')}:${l.grid.min}`).replace(':00', '')}</th>${days.map(x => cell(x.d, h)).join('')}</tr>`).join('')}</tbody></table>`;
-  const tip = best && here != null ? best.score < here - 0.001 ? `<p class="small">Smoothest start here: <button class="link" data-pick="${best.id}">${esc(best.name)}</button></p>` : '<p class="small">Your start now is as smooth as any here.</p>' : '';
-  const tabs = many ? `<div class="tabs" role="group" aria-label="Hours for">${can.map(x => `<button data-hours-of="${esc(x.id)}" aria-pressed="${x === l}">${esc(short(x.from))} to ${esc(short(x.to))}</button>`).join('')}</div>` : '';
-  return `${toggle}<div class="gridbox"><p class="small soft">Each square shows the roughest weather or road for that start, and the bar how much of the way it affects. Your start now is outlined.${many ? ' A new day moves every drive together. The hours below are for:' : ''}</p>${tabs}${live.some(x => !x.grid) ? '<p class="small">Drives past the forecast range are not counted yet.</p>' : ''}${tip}${picked ? choice(t, l) : '<p><b>Tap a square to see more or switch.</b></p>'}${table}<button data-hours="1">${everyHour ? 'Show fewer hours' : 'Show every hour'}</button></div>`;
+  const tip = best && here != null ? best.score < here - 0.001 ? `<p class="small">Smoothest ${!many ? 'start here' : whole ? 'start for the whole trip' : 'start for this drive'}: <button class="link" data-pick="${best.id}">${esc(best.name)}</button></p>` : `<p class="small">Your start now is as smooth as any here${many ? whole ? ' for the whole trip' : ' for this drive' : ''}.</p>` : '';
+  const tabs = many ? `<div class="tabs" role="group" aria-label="What the grid shows"><button data-hours-of="trip" aria-pressed="${whole}">Whole trip</button>${can.map(x => `<button data-hours-of="${esc(x.id)}" aria-pressed="${!whole && x === l}">${new Date(x.depart).toLocaleDateString('en-US', { weekday: 'short' })}: ${esc(short(x.from))} to ${esc(short(x.to))}</button>`).join('')}</div>` : '';
+  const about = !many ? 'Each square shows the roughest weather or road for that start.' : whole ? 'Each square shows the worst of <b>all drives</b> if the trip starts then. Every drive moves to its new day; later drives keep their start time.' : `Each square shows <b>only ${esc(short(l.from))} to ${esc(short(l.to))}</b> for that start. Switching to another day still moves the whole trip.`;
+  return `${toggle}<div class="gridbox">${tabs}<p class="small soft">${about} The bar shows how much of the way has trouble. Your start now is outlined.</p>${whole && live.some(x => !x.grid) ? '<p class="small">Drives past the forecast range are not counted yet.</p>' : ''}${tip}${picked ? choice(t, l) : '<p><b>Tap a square to see more or switch.</b></p>'}${table}<button data-hours="1">${everyHour ? 'Show fewer hours' : 'Show every hour'}</button></div>`;
 }
 function choice(t, l) {
   const [d, h] = picked.split(',').map(Number), p = plan(t, l, d, h), k = t.legs.indexOf(l), wall = p.next[k];
@@ -358,7 +362,7 @@ function fillTrip(t) {
     const g = e.target.closest('[data-grid],[data-pick],[data-hours],[data-hours-of],[data-use]');
     if (g) {
       const s = g.dataset;
-      if (s.use) return useStart(t, t.legs.find(x => x.id === gridOpen));
+      if (s.use) return useStart(t, gridLeg(t));
       if (s.grid != null) { gridOpen = s.grid || null; picked = null; } else if (s.hoursOf) { gridOpen = s.hoursOf; picked = null; } else if (s.pick) picked = s.pick; else everyHour = !everyHour;
       fillTrip(t);
       if (s.pick) $('#choice')?.scrollIntoView({ block: 'nearest' });
