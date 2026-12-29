@@ -107,6 +107,23 @@ export function readWeather(reply, pts, departWall) {
   return { depart, zones: r.zones, w: r.at(depart), grid: gridOf(r, departWall) };
 }
 
+export const daysBetween = (a, b) => Math.round((Date.parse(b.slice(0, 10)) - Date.parse(a.slice(0, 10))) / 86400e3);
+// New starts for all drives when drive k starts at `wall`. drives: [{depart, zone, secs, done}]. Drives that are done never move.
+// The first drive to come: every drive moves by the same number of days.
+// A later drive, moved later: it and all after it move by the same number of days, so stays between them keep their length.
+// Moved earlier: drives before it go back by whole days, but only as far as they must. Those after it stay.
+// Must: the drive before would not be finished, or 2 drives that had a day each would share one.
+export function moveDrives(drives, k, wall) {
+  const by = daysBetween(drives[k].depart, wall), first = k === drives.findIndex(x => !x.done), move = (w, n) => addDays(w.slice(0, 10), n) + w.slice(10);
+  const next = drives.map((x, i) => i === k ? wall : x.done || !(first || (by > 0 && i > k)) ? x.depart : move(x.depart, by));
+  if (first) return next;
+  const unix = i => drives[i].zone ? wallToUnix(next[i], drives[i].zone) : Date.parse(next[i] + 'Z') / 1000, day = w => w.slice(0, 10);
+  const clash = i => unix(i) + drives[i].secs > unix(i + 1) || (day(next[i]) >= day(next[i + 1]) && day(drives[i].depart) < day(drives[i + 1].depart)); // i and the one after it
+  for (let i = k - 1; i >= 0 && !drives[i].done; i--) for (let n = 0; n < 9 && clash(i); n++) next[i] = move(next[i], -1);
+  for (let i = k + 1; i < drives.length; i++) for (let n = 0; n < 9 && clash(i - 1); n++) next[i] = move(next[i], 1);
+  return next;
+}
+
 // Every start time, SHIFT days each way: {days: ["2027-01-01", ...], min: "00", cells: [[24 for the first day], ...]}
 // A cell: null = no forecast for the whole drive, or [level, why, point, how many points have trouble, low °F, high °F, icon]
 function gridOf(r, departWall) {

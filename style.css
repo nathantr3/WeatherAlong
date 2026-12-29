@@ -89,3 +89,4 @@ ol li,ul.plain li{margin:8px 0}
 .grid [aria-pressed=true]{outline:3px solid var(--link);outline-offset:0;box-shadow:0 0 0 5px var(--bg)}
 .tabs{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.tabs button{font-size:15px;padding:8px 12px}.tabs [aria-pressed=true]{background:var(--sign);color:#fff;border-color:var(--sign)}
 #choice,.gridbox{scroll-margin-top:80px}
+.moves{font-size:.8rem;opacity:.75;white-space:nowrap}.moves.on{font-weight:700;opacity:1}.moves::before{content:'· '}

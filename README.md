@@ -7,7 +7,7 @@ Map a drive and see the forecast for each stretch at the hour you'll be there. S
 - Optional: save your own Google Maps key in the app to use Google's map, routes and address search instead.
 - Weather: [Open-Meteo](https://open-meteo.com/) (free for non-commercial use, 16 days ahead).
 - **Share trip** makes a link with the plan inside it. Opening it saves the trip in the friend's browser. No server is involved.
-- **Compare start times:** a grid of the conditions 2 days either way, for every start hour. Shows the worst of the whole trip, or one drive at a time. The whole trip moves together. It uses the forecast already loaded, so looking costs no extra request.
+- **Compare start times:** a grid of the conditions 2 days either way, for every start hour. Shows the worst of the whole trip, or one drive at a time. From the whole trip or the first drive, a new day moves every drive. From a later drive, a later day moves it and those after it, and an earlier day moves only the drives before it that would overlap. It uses the forecast already loaded, so looking costs no extra request.
 - Road advisories: looks at the 12 hours before you reach each point for ice, leftover snow, blowing snow or standing water. A rule of thumb, not an official warning.
 - Trips are saved in your browser. Use **Settings > Export trips** to back them up.
 

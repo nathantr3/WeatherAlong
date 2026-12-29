@@ -96,3 +96,24 @@ test('grid of start times', () => {
   const u = new URL(L.weatherUrl(pts, '2027-01-05T08:30', now)).searchParams; assert.equal(u.get('start_date'), '2027-01-02'); assert.equal(u.get('end_date'), '2027-01-09');
   assert.equal(L.readWeather([mk(), mk()], pts, '2027-01-08T08:00').grid.cells[4][12], null);
 });
+
+test('moving one drive moves only what it must', () => {
+  const z = 'America/Chicago', H = 3600, D = (day, h, secs = 8 * H, done) => ({ depart: `2027-03-${day}T${h}:00`, zone: z, secs, done });
+  const go = (drives, k, day, h) => L.moveDrives(drives, k, `2027-03-${day}T${h}:00`).map(w => w.slice(8, 13)).join(' ');
+  const three = [D('05', '09'), D('06', '09'), D('07', '09')], stay = [D('05', '09'), D('06', '09'), D('09', '09')];
+  assert.equal(go(three, 0, '06', '11'), '06T11 07T09 08T09'); // first: all
+  assert.equal(go(three, 0, '04', '09'), '04T09 05T09 06T09');
+  assert.equal(go(three, 1, '07', '09'), '05T09 07T09 08T09'); // later: it and those after
+  assert.equal(go(stay, 1, '07', '09'), '05T09 07T09 10T09');  // a stay keeps its length
+  assert.equal(go(three, 2, '08', '09'), '05T09 06T09 08T09');
+  assert.equal(go(three, 1, '05', '09'), '04T09 05T09 07T09'); // earlier: only those before it, those after stay
+  assert.equal(go(three, 2, '06', '09'), '04T09 05T09 06T09'); // a chain
+  assert.equal(go(stay, 2, '08', '09'), '05T09 06T09 08T09');  // free days before it: nothing else moves
+  assert.equal(go(stay, 2, '07', '09'), '05T09 06T09 07T09');
+  assert.equal(go(three, 1, '05', '21'), '04T09 05T21 07T09'); // a day each, even if 2 drives would fit in one
+  assert.equal(go(three, 1, '06', '12'), '05T09 06T12 07T09'); // an hour alone moves nothing else
+  assert.equal(go([D('05', '09'), D('06', '09', 14 * H), D('07', '09')], 1, '06', '20'), '05T09 06T20 08T09'); // unless it runs into the next
+  assert.equal(go([D('05', '09', 8 * H, true), D('06', '09'), D('07', '09')], 1, '07', '09'), '05T09 07T09 08T09'); // done drives stay
+  assert.equal(go([D('05', '09', 8 * H, true), D('06', '09'), D('07', '09')], 2, '06', '09'), '05T09 05T09 06T09');
+  assert.equal(go([D('05', '08', 3 * H), D('05', '14', 3 * H)], 1, '05', '12'), '05T08 05T12'); // 2 drives on one day may stay so
+});

@@ -281,21 +281,29 @@ function advisories(l) {
 }
 // GRID OF START TIMES, like the date grid of a flight search. All of it was worked out from the last forecast: looking costs no request.
 // Two views. Whole trip: a square is the worst of all drives, and the hour is when the trip starts. One drive: only that drive, and its own hour.
-// In both, a new day moves the whole trip, and a new hour changes one drive: the others keep theirs.
+// Whole trip or the first drive: a new day moves every drive. A later drive: see moveDrives in lib.js.
 let gridOpen = null, picked = null, everyHour = false, undo = null; // gridOpen: 'trip' or a drive's id. picked: "day,hour". undo: {trip, legs, label}
 const gridDrives = t => t.legs.filter(l => !over(l) && l.grid && l.zones && l.route);
 const gridLeg = t => { const can = gridDrives(t); return gridOpen === 'trip' ? can[0] : can.find(x => x.id === gridOpen); }; // the drive that the hours are for
 const wallOf = (l, d, h) => `${l.grid.days[d]}T${String(h).padStart(2, '0')}:${l.grid.min}`;
 const cellWords = (l, c) => c[0] ? `${LEVEL[c[0]]}: ${c[1]} ${spotWords(l, c[2])}` : LEVEL[0];
 const daysMoved = by => `${Math.abs(by)} day${Math.abs(by) > 1 ? 's' : ''} ${by < 0 ? 'earlier' : 'later'}`;
-// The trip with day column d, and hour h for drive l: the new starts, each drive's cell, and the reason if it cannot be
+// The trip with day column d, and hour h for drive l: the new starts, how many days each drive moves, its cell, and the reason if it cannot be
 function plan(t, l, d, h) {
-  const by = d - L.SHIFT, now = Date.now() / 1000;
-  const next = t.legs.map(x => x === l ? wallOf(l, d, h) : over(x) ? x.depart : L.addDays(x.depart.slice(0, 10), by) + x.depart.slice(10));
-  const cells = t.legs.map(x => over(x) ? null : x.grid?.cells[d]?.[x === l ? h : +x.depart.slice(11, 13)] ?? null);
+  const now = Date.now() / 1000, k = t.legs.indexOf(l);
+  const next = L.moveDrives(t.legs.map(x => ({ depart: x.depart, zone: x.zones?.[0], secs: x.route ? x.route.pts.at(-1).off : 0, done: over(x) })), k, wallOf(l, d, h));
+  const by = next.map((w, i) => L.daysBetween(t.legs[i].depart, w));
+  const cells = t.legs.map((x, i) => over(x) ? null : x.grid?.cells[x.grid.days.indexOf(next[i].slice(0, 10))]?.[+next[i].slice(11, 13)] ?? null);
   const span = t.legs.map((x, i) => { const a = x.zones ? L.wallToUnix(next[i], x.zones[0]) : Date.parse(next[i]) / 1000; return [a, a + (x.route ? x.route.pts.at(-1).off : 0)]; });
-  const late = t.legs.some((x, i) => next[i] !== x.depart && span[i][0] < now), clash = span.findIndex((s, i) => i && next.some((n, k) => n !== t.legs[k].depart) && span[i - 1][1] > s[0]);
-  return { by, next, cells, span, no: late ? 'Already past' : clash > 0 ? `Drive ${clash} would not be finished before drive ${clash + 1} starts` : '' };
+  const changed = next.map((n, i) => n !== t.legs[i].depart), late = span.findIndex((s, i) => changed[i] && s[0] < now), clash = span.findIndex((s, i) => i && changed.some(Boolean) && span[i - 1][1] > s[0]);
+  return { by, next, cells, span, changed, no: late >= 0 ? late === k ? 'Already past' : `Drive ${late + 1} would have to start in the past` : clash > 0 ? `Drive ${clash} would not be finished before drive ${clash + 1} starts` : '' };
+}
+// What a switch does, in words: for the button, and for the note after it
+function moveWords(t, l, p) {
+  const k = t.legs.indexOf(l), live = t.legs.filter(x => !over(x)).length, n = p.changed.filter(Boolean).length;
+  if (live < 2 || (n === 1 && !p.by[k])) return null;
+  if (n === 1) return ['this drive', daysMoved(p.by[k])];
+  return new Set(p.by.filter((_, i) => p.changed[i])).size > 1 ? [`${n} drives`, ''] : [n === live ? 'whole trip' : `${n} drives`, daysMoved(p.by[k])];
 }
 function gridPanel(t) {
   const live = t.legs.filter(l => !over(l)), can = gridDrives(t); if (!can.length) return '';
@@ -309,7 +317,7 @@ function gridPanel(t) {
   const cell = (d, h) => {
     const p = plan(t, l, d, h), wall = p.next[t.legs.indexOf(l)], cur = wall === l.depart, id = d + ',' + h, name = `${dayName(wall.slice(0, 10))}, ${clock(wall)}`, own = p.cells[t.legs.indexOf(l)];
     if (!own || (p.no && !cur)) return `<td><span class="gone" role="img" aria-label="${esc(name)}: ${own ? esc(p.no) : 'no forecast yet'}">${own ? '–' : '?'}</span></td>`;
-    const q = rough(p), score = q.level * 10 + q.share, far = Math.abs(p.by) * 24 + Math.abs(h - mine);
+    const q = rough(p), score = q.level * 10 + q.share, far = Math.abs(p.by[t.legs.indexOf(l)]) * 24 + Math.abs(h - mine);
     if (cur) here = score; if (!best || score < best.score - 0.001 || (score < best.score + 0.001 && far < best.far)) best = { score, far, id, name };
     const i = !whole ? t.legs.indexOf(l) : p.cells.reduce((a, c, i) => c && (a < 0 || c[0] > p.cells[a][0]) ? i : a, -1), c = p.cells[i][0] ? p.cells[i] : own;
     return `<td><button class="g${c[0]}${cur ? ' cur' : ''}" data-pick="${id}" aria-pressed="${picked === id}" aria-label="${esc(name)}: ${esc(cellWords(c === own ? l : t.legs[i], c))}${cur ? '. Your start now' : ''}">${icon(c[6])}<span>${L.shortWhy(c[1])}</span><i><b style="width:${Math.round(q.share * 100)}%"></b></i></button></td>`;
@@ -318,22 +326,22 @@ function gridPanel(t) {
   const table = `<table class="grid"><thead><tr><td></td>${head}</tr></thead><tbody>${hours.map(h => `<tr><th scope="row">${clock(`2027-01-01T${String(h).padStart(2, '0')}:${l.grid.min}`).replace(':00', '')}</th>${days.map(x => cell(x.d, h)).join('')}</tr>`).join('')}</tbody></table>`;
   const tip = best && here != null ? best.score < here - 0.001 ? `<p class="small">Smoothest ${!many ? 'start here' : whole ? 'start for the whole trip' : 'start for this drive'}: <button class="link" data-pick="${best.id}">${esc(best.name)}</button></p>` : `<p class="small">Your start now is as smooth as any here${many ? whole ? ' for the whole trip' : ' for this drive' : ''}.</p>` : '';
   const tabs = many ? `<div class="tabs" role="group" aria-label="What the grid shows"><button data-hours-of="trip" aria-pressed="${whole}">Whole trip</button>${can.map(x => `<button data-hours-of="${esc(x.id)}" aria-pressed="${!whole && x === l}">${new Date(x.depart).toLocaleDateString('en-US', { weekday: 'short' })}: ${esc(short(x.from))} to ${esc(short(x.to))}</button>`).join('')}</div>` : '';
-  const about = !many ? 'Each square shows the roughest weather or road for that start.' : whole ? 'Each square shows the worst of <b>all drives</b> if the trip starts then. Every drive moves to its new day; later drives keep their start time.' : `Each square shows <b>only ${esc(short(l.from))} to ${esc(short(l.to))}</b> for that start. Switching to another day still moves the whole trip.`;
+  const about = !many ? 'Each square shows the roughest weather or road for that start.' : whole ? 'Each square shows the worst of <b>all drives</b> if the trip starts then. Every drive moves to its new day; later drives keep their start time.' : `Each square shows <b>only ${esc(short(l.from))} to ${esc(short(l.to))}</b> for that start. ${l === live[0] ? 'Another day moves the whole trip.' : `A later day moves this drive${l === live.at(-1) ? ' only' : ' and those after it'}. An earlier day also moves drives before it, but only if they would overlap.`}`;
   return `${toggle}<div class="gridbox">${tabs}<p class="small soft">${about} The bar shows how much of the way has trouble. Your start now is outlined.</p>${whole && live.some(x => !x.grid) ? '<p class="small">Drives past the forecast range are not counted yet.</p>' : ''}${tip}${picked ? choice(t, l) : '<p><b>Tap a square to see more or switch.</b></p>'}${table}<button data-hours="1">${everyHour ? 'Show fewer hours' : 'Show every hour'}</button></div>`;
 }
 function choice(t, l) {
   const [d, h] = picked.split(',').map(Number), p = plan(t, l, d, h), k = t.legs.indexOf(l), wall = p.next[k];
   const drives = t.legs.map((x, i) => { if (over(x)) return ''; const c = p.cells[i], w = p.next[i];
-    const line = `${dayName(w.slice(0, 10))}, ${clock(w)}`, arrive = x.zones && x.route ? `Arrive ${at(p.span[i][1], x.zones.at(-1), { weekday: 'short', hour: 'numeric', minute: '2-digit' })}. ` : '';
-    return `<li>${dot(c ? c[0] : -1)}<span><b>${esc(short(x.from))} to ${esc(short(x.to))}</b><br>${line}. ${arrive}<br>${c ? `${esc(cellWords(x, c))}. ${c[3] ? `Trouble at ${c[3]} of ${x.route.pts.length} stops. ` : ''}${c[4]}° to ${c[5]}°.` : 'No forecast yet.'}</span></li>`; }).join('');
-  const act = wall === l.depart ? '<p class="small"><b>This is your start now.</b></p>' : p.no ? `<p class="small">${p.no}.</p>` : `<div class="row"><button class="main" data-use="1">${p.by && t.legs.length > 1 ? `Move whole trip ${daysMoved(p.by)}` : 'Use this start'}</button></div>`;
+    const tag = t.legs.filter(x => !over(x)).length > 1 && p.changed.some(Boolean) ? ` <span class="moves${p.changed[i] ? ' on' : ''}">${p.by[i] ? daysMoved(p.by[i]) : p.changed[i] ? 'New time' : 'Stays'}</span>` : '', line = `${dayName(w.slice(0, 10))}, ${clock(w)}`, arrive = x.zones && x.route ? `Arrive ${at(p.span[i][1], x.zones.at(-1), { weekday: 'short', hour: 'numeric', minute: '2-digit' })}. ` : '';
+    return `<li>${dot(c ? c[0] : -1)}<span><b>${esc(short(x.from))} to ${esc(short(x.to))}</b>${tag}<br>${line}. ${arrive}<br>${c ? `${esc(cellWords(x, c))}. ${c[3] ? `Trouble at ${c[3]} of ${x.route.pts.length} stops. ` : ''}${c[4]}° to ${c[5]}°.` : p.changed[i] && x.grid ? 'The forecast loads when you switch.' : 'No forecast yet.'}</span></li>`; }).join(''), m = moveWords(t, l, p);
+  const act = wall === l.depart ? '<p class="small"><b>This is your start now.</b></p>' : p.no ? `<p class="small">${p.no}.</p>` : `<div class="row"><button class="main" data-use="1">${m ? `Move ${m.join(' ').trim()}` : 'Use this start'}</button></div>`;
   return `<div class="advice" id="choice"><ul>${drives}</ul>${act}</div>`;
 }
 // Move to another start. The route stays: it is not looked up again
 async function useStart(t, l) {
   const [d, h] = picked.split(',').map(Number), p = plan(t, l, d, h); if (p.no) return;
   undo = { trip: t, legs: t.legs, label: `${dayName(l.depart.slice(0, 10))}, ${clock(l.depart)}` };
-  const text = p.by && t.legs.length > 1 ? `Whole trip moved ${daysMoved(p.by)}.` : 'Start changed.';
+  const m = moveWords(t, l, p), text = m ? `${m[0][0].toUpperCase() + m[0].slice(1)} moved${m[1] ? ' ' + m[1] : ''}.` : 'Start changed.';
   t.legs = t.legs.map((x, i) => p.next[i] === x.depart ? x : { ...structuredClone(x), depart: p.next[i], snaps: [], checked: 0, grid: null, unix: x.zones ? L.wallToUnix(p.next[i], x.zones[0]) : null });
   gridOpen = picked = null; save(); fillTrip(t); toast(text + ' If you use the widget, copy a new code for it.');
   await running.get(t); refresh(t);
